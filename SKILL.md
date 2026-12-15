@@ -1,7 +1,7 @@
 ---
 name: podcast-knowledge
 description: Use when the user sends an Apple Podcasts or YouTube episode link, a show to follow, or a title search, and wants a knowledge note in Markdown (for example in an Obsidian vault), in the episode's own language.
-version: 6.3.0
+version: 6.4.0
 required_environment_variables:
   - name: OMLX_BASE_URL
     prompt: Address of the model server (oMLX or any OpenAI-compatible server), e.g. http://<host>:8000
@@ -123,12 +123,14 @@ separated by `; `, and change none if one is not found):
 | --- | --- |
 | "don't message me for each episode of <show>" / "mute <show>" | `<python> <skill-dir>/scripts/podshows.py quiet <show>; <show> = on` (`= off` brings the messages back) |
 | "put <show> in my Monday digest" / "a weekly digest of <show>" | `<python> <skill-dir>/scripts/podshows.py themes <show>; <show> = on` (`= off` takes it out) |
-| "what would the digest say?" / "try the digest" | `<python> <skill-dir>/scripts/poddigest.py preview --shows "<show>; <show>"` (prints it; sends and saves nothing) |
+| "what would the digest say?" / "try the digest" | `<python> <skill-dir>/scripts/poddigest.py preview --shows "<show>; <show>"` or `--group <name>` (prints it; sends nothing, and saves nothing without `--save`) |
+| "give <shows> a digest of their own called <name>" / "explain it from <folder of notes>" | `<python> <skill-dir>/scripts/poddigest.py group <name> --shows "<show>; <show>" --knowledge "<folder>"` (only what is given changes; `--reader`, `--tags` and `--folder` too) |
 | "which shows are in the digest?" | `<python> <skill-dir>/scripts/poddigest.py status` |
 
 A quiet show's episodes are still made, and a failure is still reported. The **themes digest** is what the
-episodes argued, sent by the queue on Mondays from 07:00 London time; never write, resend or shorten it
-yourself. Quiet and the digest are separate settings: to replace the messages with the digest, set both. It is
+episodes argued: on Mondays from 07:00 London time the queue saves it as a note in `_Digests`, in the podcasts
+folder, and sends its headlines with a link. Never write, resend or shorten it yourself. A group's knowledge
+folder is private to the local model: do not open it to explain a digest unless the user asks you to. Quiet and the digest are separate settings: to replace the messages with the digest, set both. It is
 not `podshows.py digest`, the weekly summary of registry changes.
 
 `<show>` may be a fragment of its name, its Apple Podcasts link or a linked YouTube link; to follow a show

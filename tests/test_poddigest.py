@@ -10,7 +10,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+import explain
 import poddigest
+import podnote
 import podqueue
 import podshows
 import store
@@ -64,23 +66,27 @@ def note(number, folder="Quiet Hours", created="2026-12-09T10:00:00", verified=T
 
 
 def answer(*ids):
-    return "The week in short.\n\n" + "\n\n".join(f"### Theme {n}\nAda argues a point. [E{n}]" for n in ids)
+    return "\n\n".join(f"### Theme {n}\n> Line {n}.\nAda argues a point. [E{n}]" for n in ids)
 
 
 def turn(text=None, failure=None):
     """One queue tick, with the model's answer (or its failure) given; the subprocess runs in-process."""
     def run(command, timeout):
-        _, _, _, person, slot, file = command
+        _, _, _, person, group, slot, file = command
         try:
-            Path(file).write_text(json.dumps(poddigest.compose(person, slot)))
+            Path(file).write_text(json.dumps(poddigest.compose(person, group, slot)))
         except poddigest.DigestError as error:
             return 1, f"STOPPED: {error}\n"
         return 0, ""
-    model = mock.Mock(return_value=text, side_effect=failure)
+    model = mock.Mock(return_value=(text, podnote.MODEL), side_effect=failure)
     with mock.patch.object(podqueue, "run_owned", run), mock.patch.object(poddigest, "write", model), \
             mock.patch.object(podqueue, "deliver"):
         said = podqueue.run()
     return said, model
+
+
+def digest_notes():
+    return sorted((podshows.shows_root() / "_Digests").glob("*.md"))
 
 
 def outbox():
@@ -100,16 +106,16 @@ def test_the_slot_is_monday_seven_in_london_whatever_the_clocks_do(at, slot):
 
 
 def test_due_only_for_someone_with_followed_shows_and_once(library):
-    assert poddigest.due(LATER) == ("jo", SLOT)
-    poddigest.finish("jo", SLOT, {"episodes": [], "messages": []})
-    assert poddigest.due(LATER) == ("", "")
+    assert poddigest.due(LATER) == ("jo", "", SLOT)
+    poddigest.finish("jo", "", SLOT, {"episodes": [], "messages": []})
+    assert poddigest.due(LATER) == ("", "", "")
     save({"101": show("Quiet Hours", followers=())})                             # unfollowed: no digest from it
-    assert poddigest.due(moment("2026-12-21T08:00:00Z")) == ("", "")
+    assert poddigest.due(moment("2026-12-21T08:00:00Z")) == ("", "", "")
 
 
 def test_a_digest_switched_on_after_the_slot_waits_for_the_next(library):
     save({"101": {**show("Quiet Hours"), "themes": {"jo": "2026-12-14T09:00:00Z"}}})
-    assert poddigest.due(moment("2026-12-15T08:00:00Z")) == ("", "")
+    assert poddigest.due(moment("2026-12-15T08:00:00Z")) == ("", "", "")
     assert poddigest.due(moment("2026-12-21T08:00:00Z"))[0] == "jo"
 
 
@@ -140,7 +146,7 @@ def test_a_missed_monday_is_caught_up_in_one_digest(library):
 
 def test_one_episode_is_enough_and_none_sends_nothing(library):
     _, model = turn(answer(1))
-    assert not model.called and outbox() == [] and poddigest.due(LATER) == ("", "")
+    assert not model.called and outbox() == [] and poddigest.due(LATER) == ("", "", "")
     note(1, created="2026-12-15T10:00:00")
     library[0] = moment("2026-12-21T07:05:00Z")
     turn(answer(1))
@@ -150,9 +156,10 @@ def test_one_episode_is_enough_and_none_sends_nothing(library):
 def test_a_note_never_checked_goes_in_marked_unverified(library):
     note(1), note(2, "The Daily Courier", verified=False)
     turn(answer(1, 2))
-    text = outbox()[0][1]
-    assert text.count("unverified") == 2 and "The Daily Courier](https://podcasts.apple.com/gb/podcast/id101?i=2) (unverified)" in text
-    assert "Quiet Hours: [Episode 1](https://podcasts.apple.com/gb/podcast/id101?i=1), 8 Dec\n" in text
+    text = digest_notes()[0].read_text()
+    assert text.count("unverified") == 2 and "|The Daily Courier]] (unverified)" in text
+    assert "|Episode 1]] · Quiet Hours, 8 Dec · [listen](https://podcasts.apple.com/gb/podcast/id101?i=1)\n" in text
+    assert "**Theme 1**\nLine 1.\n" in outbox()[0][1] and "**Theme 2**\nLine 2. (unverified)" in outbox()[0][1]
 
 
 def test_a_note_made_again_is_unverified_until_checked_again(library):
@@ -166,7 +173,7 @@ def test_a_flood_is_held_over_not_dropped(library):
     for number in range(1, poddigest.MOST + 3):
         note(number)
     turn(answer(*range(1, poddigest.MOST + 1)))
-    assert "2 more episodes are held for the next digest." in outbox()[-1][1]
+    assert "2 more episodes are held for the next digest." in digest_notes()[0].read_text()
     library[0] = moment("2026-12-21T07:05:00Z")
     assert len(turn(answer(1, 2))[1].call_args.args[0]) == 2
 
@@ -202,26 +209,37 @@ def test_the_same_source_is_linked_once_per_theme():
 
 
 def drafted(plan, *texts, transcripts=("spoken one", "spoken two"), shows=("A Show", "B Show")):
-    """(the digest's text, the prompts) when the model answers with this plan, these sections and an opening."""
+    """(the digest's text, the prompts) when the model answers with this plan, these sections and their headlines."""
     given = [{**item, "text": f"note {n}", "transcript": words} for n, (item, words) in enumerate(zip(episodes(*shows), transcripts), 1)]
-    ask = mock.Mock(side_effect=[plan, *texts, "The opening."])
+    ask = mock.Mock(side_effect=[plan, *texts])
     return poddigest.draft(ask, given), [call.args[0] for call in ask.call_args_list]
 
 
 def test_themes_are_planned_from_the_notes_and_written_from_their_own_transcripts():
-    text, (plan, first, second, opening) = drafted("### One\nBrief one. [E1]\n\n### Two\nBrief two. [E1, E2]",
-                                                   "### One\nFirst section.", "Both say so. [E2, E1]")
+    text, (plan, first, second) = drafted("### One\nBrief one. [E1]\n\n### Two\nBrief two. [E1, E2]",
+                                          "### One\nSUMMARY: Line one [E1]. A fact. Up 7%.\nTEXT:\nFirst section.",
+                                          "**SUMMARY:** Line two.\n\n**TEXT:**\n\nBoth say so. [E2, E1]")
     assert "note 1" in plan and "note 2" in plan and "spoken" not in plan
     assert "spoken one" in first and "spoken two" not in first and "Brief one." in first and "- Two" in first
     assert "spoken one" in second and "spoken two" in second and "[E1, E2]" in second
-    assert "First section." in opening and "note 1" not in opening
-    assert text == "The opening.\n\n### One\nFirst section. [E1]\n\n### Two\nBoth say so. [E2, E1]"
-    assert all(prompt.index("END OF THE") < prompt.index("British English") for prompt in (plan, first, second, opening))
+    assert text == "### One\n> Line one. A fact.\nFirst section. [E1]\n\n### Two\n> Line two.\nBoth say so. [E2, E1]"
+    assert all(prompt.index("END OF THE") < prompt.index("British English") for prompt in (plan, first, second))
+
+
+@pytest.mark.parametrize("answer, box, text", [
+    ("SUMMARY: One.\nTwo.\nTEXT:\nThree.\n\n- **Four** — five.", "> One. Two.\n", "Three.\n\n- **Four** — five."),
+    ("SUMMARY: Up 9%. Dr. Ada says up 4%. Fine.\nTEXT:\nThree.", "> Dr. Ada says up 4%. Fine.\n", "Three."),
+    ("SUMMARY: - One.\n- Two.\nTEXT:\nThree.", "> One. Two.\n", "Three."),
+    ("Only text.", "", "Only text."),
+    ("SUMMARY: One.", "", "One."),
+    ("SUMMARY: One.\nTEXT:\n", "> One.\n", "")])
+def test_a_section_is_read_as_its_box_and_its_text(answer, box, text):
+    assert poddigest.parts(answer, "Prices rose 4%.") == (box, text)
 
 
 def test_an_episode_the_plan_passed_over_still_gets_a_theme():
-    text, prompts = drafted("### One\nBrief. [E1]", "First.", "Second.")
-    assert "### Episode 2\nSecond. [E2]" in text and len(prompts) == 4
+    text, prompts = drafted("### One\nBrief. [E1]", "First.", "SUMMARY: Line two.\nTEXT:\nSecond.")
+    assert "### Episode 2\n> Line two.\nSecond. [E2]" in text and len(prompts) == 3
 
 
 def test_a_section_that_names_the_wrong_episode_gets_the_plans():
@@ -237,18 +255,22 @@ def test_too_long_transcripts_are_left_out(monkeypatch):
 
 def test_hermes_main_model_writes_only_when_asked_and_the_local_one_takes_over(monkeypatch, capsys):
     given = episodes("A Show")
-    main = mock.Mock(side_effect=["### One\nBrief. [E1]", "Point.", "Opening."])
-    with mock.patch.object(poddigest, "hermes_ask", return_value=main) as hermes, \
-            mock.patch.object(poddigest, "write_locally", return_value="local") as local:
+    main = mock.Mock(side_effect=["### One\nBrief. [E1]", "SUMMARY: Line.\nTEXT:\nPoint."], model="main-model")
+    here = mock.Mock(side_effect=lambda prompt, most: "### One\nBrief. [E1]" if "Plan a weekly" in prompt else "Local.")
+    local = mock.MagicMock()
+    local.return_value.__enter__.return_value = here
+    monkeypatch.setattr(poddigest, "local_model", local)
+    made_here = ("### One\nLocal. [E1]", podnote.MODEL)
+    with mock.patch.object(poddigest, "hermes_ask", return_value=main) as hermes:
         monkeypatch.delenv("PODNOTE_DIGEST_MODEL", raising=False)
-        assert poddigest.write(given) == "local" and not hermes.called
+        assert poddigest.write(given) == made_here and not hermes.called
         monkeypatch.setenv("PODNOTE_DIGEST_MODEL", "hermes")
         local.reset_mock()
-        assert poddigest.write(given) == "Opening.\n\n### One\nPoint. [E1]" and not local.called
+        assert poddigest.write(given) == ("### One\n> Line.\nPoint. [E1]", "main-model") and not local.called
         main.side_effect = ["### One\nBrief. [E1]", RuntimeError("key sk-secret refused")]      # fails half-way
-        assert poddigest.write(given) == "local"
+        assert poddigest.write(given) == made_here
         hermes.side_effect = ImportError("no Hermes here")
-        assert poddigest.write(given) == "local"
+        assert poddigest.write(given) == made_here
     assert "RuntimeError" in (said := capsys.readouterr().err) and "secret" not in said
 
 
@@ -294,7 +316,7 @@ def test_failures_are_retried_then_told_and_the_episodes_wait(library):
         assert turn(failure=broken)[1].called is False                           # not before its time
         library[0] = LATER + podqueue.timedelta(hours=wait)
     said, _ = turn(failure=broken)
-    assert said.startswith("🔴 The Monday themes digest") and outbox() == [] and poddigest.due(library[0]) == ("", "")
+    assert said.startswith("🔴 The Monday themes digest") and outbox() == [] and poddigest.due(library[0]) == ("", "", "")
     library[0] = moment("2026-12-21T07:05:00Z")
     assert [item["episode"] for item in turn(answer(1))[1].call_args.args[0]] == ["podcast-1"]
     assert len(outbox()) == 1
@@ -304,18 +326,20 @@ def test_a_crash_before_the_commit_sends_nothing_and_after_it_never_twice(librar
     note(1)
     with mock.patch.object(store, "send_later", side_effect=OSError("disk")), pytest.raises(OSError):
         turn(answer(1))
-    assert outbox() == [] and poddigest.due(LATER) == ("jo", SLOT)
+    assert outbox() == [] and poddigest.due(LATER) == ("jo", "", SLOT)
     turn(answer(1))
     made = {"episodes": ["podcast-1"], "messages": ["again"]}
-    poddigest.finish("jo", SLOT, made)                                            # a second writer for the same Monday
+    poddigest.finish("jo", "", SLOT, made)                                            # a second writer for the same Monday
     assert len(outbox()) == 1
 
 
 def test_preview_saves_and_queues_nothing(library, capsys):
     note(1)
-    with mock.patch.object(poddigest, "write", return_value=answer(1)):
+    with mock.patch.object(poddigest, "write", return_value=(answer(1), podnote.MODEL)):
         text = poddigest.preview("2026-12-14", 7, "Quiet Hours")
-    assert "Theme 1" in text and outbox() == [] and poddigest.due(LATER) == ("jo", SLOT)
+        assert "## Theme 1" in text and digest_notes() == []
+        poddigest.preview("2026-12-14", 7, "Quiet Hours", save=True)
+    assert [path.name for path in digest_notes()] == ["2026-12-14 - Podcast digest (sample).md"] and outbox() == [] and poddigest.due(LATER) == ("jo", "", SLOT)
 
 
 # ---- quiet
@@ -332,7 +356,7 @@ def tick(output, verdict="verified: 0 fixes, 0 claims checked"):
 @pytest.fixture
 def quiet(library):
     library[0] = moment("2026-12-09T12:00:00Z")                                   # no digest due: done below
-    poddigest.finish("jo", "2026-12-07T07:00:00Z", {"episodes": [], "messages": []})
+    poddigest.finish("jo", "", "2026-12-07T07:00:00Z", {"episodes": [], "messages": []})
     save({"101": show("Quiet Hours", followers=("jo", "robin"), quiet=("jo",))})
     return library
 
@@ -453,3 +477,89 @@ def test_the_main_model_is_asked_plainly_and_within_one_time_limit(monkeypatch):
     resolve.return_value = (client, "another-model")                              # never a quiet substitute
     with pytest.raises(poddigest.DigestError, match="not available"):
         poddigest.hermes_ask()
+
+
+# ---- groups, the note and the way to it
+
+def group(name="Trade", **settings):
+    everything = podshows.groups()
+    everything[name.lower()] = {"name": name, **settings}
+    podshows.STATE.mkdir(parents=True, exist_ok=True)
+    (podshows.STATE / "digests.json").write_text(json.dumps(everything))
+
+
+def test_each_group_has_its_own_digest_note_and_progress(library):
+    group(folder="Work/Digests", tags=["ai"])
+    save({"101": show("Quiet Hours"), "102": {**show("The Daily Courier"), "group": "trade"}})
+    note(1), note(2, "The Daily Courier")
+    turn(answer(1))
+    assert poddigest.due(LATER) == ("jo", "trade", SLOT)
+    with mock.patch.object(podqueue, "run_podnote"):
+        turn(answer(1))
+    assert poddigest.due(LATER) == ("", "", "")
+    first, second = (text for _, text in outbox())
+    assert "Podcast themes: week to" in first and "Trade podcasts: week to 14 December 2026" in second
+    assert "/_Digests/2026-12-14 - Podcast digest" in first and "Work/Digests/2026-12-14 - Trade digest" in second
+    text = (podshows.ROOT / "Work/Digests/2026-12-14 - Trade digest.md").read_text()
+    assert "tags: [ai]" in text and 'digest: "Trade"' in text and "Episode 2" in text and "Episode 1" not in text
+    assert podnote.validate(text, episode=False) == []
+
+
+def test_a_failure_in_one_group_does_not_hold_up_the_other(library):
+    group()
+    save({"101": show("Quiet Hours"), "102": {**show("The Daily Courier"), "group": "trade"}})
+    note(1), note(2, "The Daily Courier")
+    turn(failure=poddigest.DigestError("no"))
+    assert poddigest.due(LATER) == ("jo", "trade", SLOT)
+
+
+def test_the_note_has_summaries_lists_and_links_to_the_episodes_notes(library):
+    path = note(1)
+    turn("### A **claim**\n> The line. Two cases, up 4%.\nAda lists them:\n\n- **Prices** — up. [E1]\n- **Volumes** — down. [E1]")
+    text = digest_notes()[0].read_text()
+    assert "In brief" not in text and "**A claim**\nThe line.\n" in outbox()[0][1] and "Two cases" not in outbox()[0][1]
+    target = path.relative_to(podshows.ROOT).with_suffix("").as_posix()
+    assert f"## A claim\n\n> [!abstract] In short\n> The line. Two cases, up 4%.\n\nAda lists them:\n\n- **Prices** — up.\n- **Volumes** — down ([[{target}|Quiet Hours]])." in text
+    assert "explanation" not in text.lower()
+
+
+def test_made_again_it_replaces_its_own_note_and_never_another(library):
+    note(1)
+    folder = podshows.shows_root() / "_Digests"
+    folder.mkdir(parents=True)
+    (folder / "2026-12-14 - Podcast digest.md").write_text("My own notes.")
+    with mock.patch.object(store, "send_later", side_effect=OSError("disk")), pytest.raises(OSError):
+        turn(answer(1))
+    turn(answer(1))
+    assert [path.name for path in digest_notes()] == ["2026-12-14 - Podcast digest 2.md", "2026-12-14 - Podcast digest.md"]
+    assert (folder / "2026-12-14 - Podcast digest.md").read_text() == "My own notes."
+
+
+def test_a_note_that_cannot_be_saved_puts_the_whole_digest_in_the_chat(library):
+    note(1)
+    with mock.patch.object(poddigest, "atomic_write", side_effect=OSError("full")):
+        turn(answer(1))
+    text = outbox()[0][1]
+    assert "Ada argues a point ([Quiet Hours](https://podcasts" in text and "could not be saved" in text
+
+
+def test_the_link_names_the_note_only_after_the_hash(monkeypatch):
+    path = podshows.ROOT / "Work & Co/2026-12-14 - Trade (new) digest.md"
+    monkeypatch.delenv("PODNOTE_OPEN_URL", raising=False)
+    monkeypatch.setenv("PODNOTE_VAULT", "My vault")
+    assert poddigest.open_link(path) == ""
+    monkeypatch.setenv("PODNOTE_OPEN_URL", "https://example.com/open/")
+    link = poddigest.open_link(path)
+    assert link == "https://example.com/open/#vault=My%20vault&file=Work%20%26%20Co%2F2026-12-14%20-%20Trade%20%28new%29%20digest"
+
+
+def test_a_group_is_checked_before_it_is_saved(library):
+    (podshows.ROOT / "Reference").mkdir(parents=True)
+    said = podshows.change_group("Trade", "Quiet Hours", {"knowledge": "Reference", "tags": "ai, history", "folder": None, "reader": None})
+    assert "Quiet Hours" in said and podshows.load()["101"]["group"] == "trade"
+    podshows.change_group("trade", None, {"reader": "Someone new to it."})
+    assert podshows.group_settings("TRADE") == {"name": "Trade", "knowledge": "Reference", "tags": ["ai", "history"], "reader": "Someone new to it."}
+    for wrong in ({"folder": "../elsewhere"}, {"knowledge": "No such folder"}, {"folder": "/etc"}):
+        with pytest.raises(SystemExit):
+            podshows.change_group("Other", None, wrong)
+    assert list(podshows.groups()) == ["trade"]

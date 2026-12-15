@@ -559,6 +559,65 @@ def set_themes(show: dict, person: str, on: bool) -> None:
     show["themes"] = since
 
 
+# ---- digest groups: PODNOTE_STATE/digests.json, {key: {name, folder, knowledge, reader, tags}}; a show names
+# its group (`group`, the key). Only poddigest uses them; a show in no group is in the one general digest.
+
+def groups() -> dict[str, dict]:
+    path = STATE / "digests.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def known_group(name: str) -> str:
+    """The key of the group with this name, or ""."""
+    key = " ".join(name.lower().split())
+    return key if key in groups() else ""
+
+
+def group_settings(name: str) -> dict:
+    """A group's settings; {} for the general digest."""
+    return groups().get(known_group(name), {})
+
+
+def inside_root(folder: str) -> Path:
+    """A folder given from the notes folder's root. SystemExit when it is outside it."""
+    path = (ROOT / folder).resolve()
+    if not folder.strip() or path == ROOT.resolve() or ROOT.resolve() not in path.parents:
+        raise SystemExit(f"not a folder inside the notes folder: {folder}")
+    return ROOT / folder.strip().strip("/")
+
+
+def digest_folder(group: dict) -> Path:
+    """Where a group's digests go: its own folder, else _Digests in the podcasts folder, beside the shows'."""
+    return inside_root(group["folder"]) if group.get("folder") else shows_root() / "_Digests"
+
+
+def change_group(name: str, shows: str | None, settings: dict) -> str:
+    """Make or change a group: the settings given (None: as it is; "": none), and the shows put in it. All of
+    it is checked before any is saved."""
+    name, changes = " ".join(name.split()), {field: value.strip() for field, value in settings.items() if value is not None}
+    if not name or re.search(r'[\\/:*?"<>|#^\[\]]', name):
+        raise SystemExit("a group needs a name that can be in a file's name")
+    for field in ("folder", "knowledge"):
+        if changes.get(field) and field == "knowledge" and not inside_root(changes[field]).is_dir():
+            raise SystemExit(f"no such folder: {changes[field]}")
+        if changes.get(field):
+            changes[field] = inside_root(changes[field]).relative_to(ROOT).as_posix()
+    if "tags" in changes:
+        changes["tags"] = [tag.strip() for tag in changes["tags"].split(",") if tag.strip()]
+    key = name.lower()
+    with editing() as registry:
+        keys = [find(registry, one.strip()) for one in (shows or "").split(";") if one.strip()]
+        everything = groups()
+        entry = {**everything.get(key, {"name": name}), **changes}
+        everything[key] = {field: value for field, value in entry.items() if value}
+        for show in keys:
+            registry[show]["group"] = key
+        atomic_write(STATE / "digests.json", json.dumps(everything, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+        members = sorted(show["folder"] for show in registry.values() if show.get("group") == key)
+    kept = [f"{field}: {value if isinstance(value, str) else ', '.join(value)}" for field, value in everything[key].items() if field != "name"]
+    return f"{everything[key]['name']}: " + (", ".join(members) or "no shows yet") + "." + "".join(f"\n{line}" for line in kept)
+
+
 def show_of_note(note_path: str) -> dict:
     """The registry entry of the show whose folder holds this note, or {}."""
     folder = Path(note_path).parent.name
@@ -726,7 +785,8 @@ def show_list(text: str, asker: Asker) -> str:
         order = f" [{' > '.join(ranked)}]" if len(ranked) > 1 else ""
         spoken = f" [{show['language']}]" if show.get("language") else ""
         followed = f" [followed by {len(followers_of(show))}]" if followers_of(show) else ""
-        mine = (" [quiet]" if is_quiet(show, asker.key) else "") + (" [themes]" if asker.key in (show.get("themes") or {}) else "")
+        mine = (" [quiet]" if is_quiet(show, asker.key) else "") + (" [themes]" if asker.key in (show.get("themes") or {}) else "") \
+            + (f" [{show['group']} group]" if show.get("group") else "")
         lines.append(f"{show['folder']}{followed}{mine}{order}{spoken} — {hosts or 'hosts unknown'}")
     return "\n".join(lines)
 

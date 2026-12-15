@@ -4,6 +4,26 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [6.4.0] - 2026-12-15
+
+### Added
+
+- **Digest groups.** `poddigest.py group <name> --shows "<show>; <show>"` gives a set of shows a digest of its own, with its own note, message, progress and retries. Shows in no group share one, as before.
+- **Plain-English explanations.** A group can name a folder of your own reference notes (`--knowledge`). Each theme then ends with a box that explains the idea behind it from those notes, with links to them.
+  - Only the local text model reads the folder, and only when its server is on this machine or the local network. Hermes' main model is never given the folder or the explanations.
+  - An explanation that retells the episode, misses the theme's subject, or says what the notes do not is left out. It never holds a digest up.
+- **A link that opens the note in Obsidian** (`PODNOTE_OPEN_URL`, `PODNOTE_VAULT`), through a small page in `docs/open/`. Without the settings the message names the note's path.
+- `poddigest.py preview` takes `--group`, and `--save` to keep the note as a sample.
+
+### Changed
+
+- **The digest is now a note**, in `_Digests` in the podcasts folder, and the chat gets its headlines. If the note cannot be saved, the chat gets the whole digest.
+- **Each theme opens with its point.** A box gives the main point and key figures in one paragraph; the text goes on from it without repeating it, with bullets where several things stand side by side.
+
+### Upgrade
+
+- Nothing is needed: an existing digest carries on where it was, and its next issue is a note. Groups, explanations and the link are off until you set them.
+
 ## [6.3.0] - 2026-12-15
 
 ### Added
@@ -89,7 +109,8 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 YouTube as a second source, every episode in its own language, several people on one installation, and crash-safe bookkeeping. See [What's new in 6.0](README.md#whats-new-in-60).
 
-[Unreleased]: https://github.com/alexgranford/podcast-knowledge/compare/v6.3.0...HEAD
+[Unreleased]: https://github.com/alexgranford/podcast-knowledge/compare/v6.4.0...HEAD
+[6.4.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.3.0...v6.4.0
 [6.3.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.2.0...v6.3.0
 [6.2.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.1.2...v6.2.0
 [6.1.2]: https://github.com/alexgranford/podcast-knowledge/compare/v6.1.1...v6.1.2

@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""poddigest — the weekly themes digest: one readable message about what the week's episodes argued,
-organised by theme, from the notes already made.
+"""poddigest — the weekly themes digests: what the week's episodes argued, organised by theme, from the
+notes already made. Each is a note in the notes folder; the chat gets its headlines and a link to it.
 
-    poddigest.py preview [--until 2026-12-14] [--days 7] [--shows <show>; <show>]   (admin) write one and print it;
-                                                    nothing is saved or sent
+    poddigest.py preview [--until 2026-12-14] [--days 7] [--shows <show>; <show> | --group <name>] [--save]
+                                                    (admin) write one and print it; nothing is sent, and nothing
+                                                    saved unless --save (a note marked as a sample)
+    poddigest.py group <name> [--shows …] [--folder …] [--knowledge …] [--reader …] [--tags …]
+                                                    (admin) make or change a group of shows with its own digest
     poddigest.py status                             (admin) whose digest covers which shows, and where it got to
-    poddigest.py compose <person> <slot> <file>     the queue's own call: write the digest due at that slot
+    poddigest.py compose <person> <group> <slot> <file>    the queue's own call: write the digest due at that slot
 
-A person's shows are set with `podshows.py themes <show> = on`. The queue (podqueue.tick) looks for a due
-digest before it starts an episode: from Monday 07:00 London time it covers every note made before then,
-since the show was added, that no earlier digest covered. So a missed Monday is caught up by one digest, and
-no episode is in two. The messages go through the queue's outbox, in the transaction that records the
-episodes as covered. A week without notes sends nothing.
+A person's shows are set with `podshows.py themes <show> = on`. Shows in the same group (podshows.groups) share
+a digest; those in none share one. The queue (podqueue.tick) looks for a due digest before it starts an
+episode: from Monday 07:00 London time it covers every note made before then, since the show was added, that
+no earlier digest covered. So a missed Monday is caught up by one digest, and no episode is in two. The note is
+saved first; the message goes through the queue's outbox, in the transaction that records the episodes as
+covered. A week without notes makes nothing. When the note cannot be saved, the chat gets the whole digest.
 
 The model first plans the themes from the notes, then writes each one from its episodes' transcripts, and
 names its episodes as [E1]; the code turns those into links, says how many shows a theme draws on, and
 marks a note that has not been checked as unverified. PODNOTE_DIGEST_MODEL=hermes writes it with Hermes'
-main model instead of the local one, which then takes over when that fails.
+main model instead of the local one, which then takes over when that fails. A group with a knowledge folder
+then has each theme explained from it, always by the local model (explain.py).
 """
 from __future__ import annotations
 
@@ -25,6 +30,8 @@ import json
 import os
 import re
 import sys
+import urllib.parse
+from contextlib import contextmanager
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from time import monotonic
@@ -34,13 +41,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import settings  # noqa: E402,F401  (importing it loads the project .env)
+import explain  # noqa: E402
 import notes  # noqa: E402
 import podshows  # noqa: E402
 import results  # noqa: E402
 import sources  # noqa: E402
 import store  # noqa: E402
 import users  # noqa: E402
-from files import atomic_json  # noqa: E402
+from files import atomic_json, atomic_write  # noqa: E402
 
 CACHE = Path(os.environ.get("PODNOTE_CACHE", "/var/tmp/podnote"))
 ZONE = ZoneInfo("Europe/London")
@@ -72,35 +80,42 @@ def stamp(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def progress(db, person: str) -> dict:
-    """Where a person's digest got to: done (the last slot finished), and for a slot being retried slot,
+def progress_key(person: str, group: str) -> str:
+    return f"themes:{person}" + (f":{group}" if group else "")
+
+
+def progress(db, person: str, group: str = "") -> dict:
+    """Where a person's digest of a group got to: done (the last slot finished), and for a slot being retried slot,
     attempts, first_failure and next_try."""
-    return json.loads(store.meta(db, f"themes:{person}") or "{}")
+    return json.loads(store.meta(db, progress_key(person, group)) or "{}")
 
 
-def save_progress(db, person: str, entry: dict) -> None:
-    store.meta(db, f"themes:{person}", json.dumps(entry, sort_keys=True))
+def save_progress(db, person: str, entry: dict, group: str = "") -> None:
+    store.meta(db, progress_key(person, group), json.dumps(entry, sort_keys=True))
 
 
-def shows_for(person: str) -> dict[str, dict]:
-    """The shows in a person's digest: those they put there and still follow."""
+def shows_for(person: str, group: str | None = None) -> dict[str, dict]:
+    """The shows in a person's digests (of one group): those they put there and still follow."""
     return {key: show for key, show in podshows.load().items()
-            if person in (show.get("themes") or {}) and person in podshows.followers_of(show)}
+            if person in (show.get("themes") or {}) and person in podshows.followers_of(show)
+            and group in (None, show.get("group") or "")}
 
 
-def due(moment: datetime) -> tuple[str, str]:
-    """(person, slot) of a digest to write now, or ("", "")."""
+def due(moment: datetime) -> tuple[str, str, str]:
+    """(person, group, slot) of a digest to write now, or three empty strings."""
     slot = stamp(latest_slot(moment))
     for person, user in users.load().items():
-        shows = shows_for(person)
-        if user.get("role") == "blocked" or not user.get("deliver") \
-                or not any(show["themes"][person] < slot for show in shows.values()):
+        if user.get("role") == "blocked" or not user.get("deliver"):
             continue
-        with store.transaction() as db:
-            entry = progress(db, person)
-        if entry.get("done", "") < slot and (entry.get("slot") != slot or entry.get("next_try", "") <= stamp(moment)):
-            return person, slot
-    return "", ""
+        shows = shows_for(person)
+        for group in sorted({show.get("group") or "" for show in shows.values()}):
+            if not any(show["themes"][person] < slot for show in shows.values() if (show.get("group") or "") == group):
+                continue
+            with store.transaction() as db:
+                entry = progress(db, person, group)
+            if entry.get("done", "") < slot and (entry.get("slot") != slot or entry.get("next_try", "") <= stamp(moment)):
+                return person, group, slot
+    return "", "", ""
 
 
 # ---------------------------------------------------------------- what
@@ -147,7 +162,7 @@ def collect(shows: dict[str, dict], since: dict[str, str], until: str, covered: 
             if root is None or not made or root.name in covered or not since[key].rstrip("Z") <= made < until.rstrip("Z"):
                 continue
             found[root.name] = {
-                "episode": root.name, "show": show["folder"], "title": str(front.get("episode") or path.stem),
+                "episode": root.name, "path": path, "show": show["folder"], "title": str(front.get("episode") or path.stem),
                 "published": str(front.get("published") or "")[:10] or path.name[:10], "made": made,
                 "url": str(front.get("source_url") or ""), "verified": is_verified(text), "text": evidence(text), "transcript": spoken(root)}
     return sorted(found.values(), key=lambda item: (item["made"], item["episode"]))
@@ -196,8 +211,23 @@ You are writing one section of a weekly briefing for a busy expert who will not 
 
 Write the section "{title}". What it is about: {brief}
 
-- Up to about {words} words, in one to three paragraphs of connected prose. When the material on this subject is thin, write less: never restate a point, or say what it does not mean, to fill the space.
-- Open with the concrete claim, event or figure itself, and who it comes from. Then the reasoning, the case or story told to support it, any objection or doubt raised, and what it means in practice.
+It has two parts, in this form:
+SUMMARY: <one paragraph of two or three sentences, 40 to 65 words in all>
+TEXT:
+<the text>
+
+The summary stands in a box at the top, for a reader who may read nothing else:
+- It condenses the whole theme to its one major point or outcome, with the key figures that carry it and who it comes from. It is not a list of everything in the section: what does not serve the major point is left out.
+- Its first sentence, at most 30 words, gives that point or outcome itself. It also stands alone under the title on a phone screen: it carries the title's claim on with the reason, the consequence or the figure that proves it, rather than saying it again. Never open with a side detail, a survey score, a background figure or the scene.
+- Where people disagree on the point, it says so. Copy figures exactly.
+
+The text stands right below that box, and the reader has just read it:
+- It goes on from the summary and does not say the same again: no sentence, figure or example of the summary is told a second time, in the same words or others. It gives what the box cannot: why, how it works, the case or story in detail, the other points made, the objection, the conditions, what it means in practice.
+- To build on a fact in the summary, refer to it in a few words and add what is new. Decide first which points go in which part; a point that needs explaining belongs in the text, and the summary then leaves it out.
+- Up to about {words} words, easy to scan. Open with a short paragraph of one to three sentences. An argument, a story or a chain of reasoning goes on in short paragraphs.
+- Whenever three or more things stand side by side, set them as a bulleted list instead of packing them into a paragraph: several people's positions, figures, cases, steps, conditions or causes. One point per bullet, one or two sentences, opening with a bold label of a few words ("- **Higher retentions** — …"). About half of such sections have a list; a section that is one story or one argument has none. Never write only bullets, and never force a story into them.
+- When the material on this subject is thin, write less: never restate a point, or say what it does not mean, to fill the space.
+- Open with the reasoning, case or event behind the summary, not with the claim again. Name who is speaking.
 - Prefer the telling detail to the summary: the actual case, number, date, anecdote or turn of phrase. If something in the news prompted the discussion, say what.
 - Name speakers with their role or firm. Opinions and forecasts belong to the person who gave them; when a speaker repeats someone else's words or story, say whose they are.
 - Where episodes differ on the question, set the two arguments against each other. Never call it agreement when only one says it.
@@ -206,17 +236,9 @@ Write the section "{title}". What it is about: {brief}
 - If a claim is listed as disputed by a fact check, say so or leave it out.
 {style}
 {citing}
-Write only the section's text: no heading, no bullet points, no bold, no closing summary."""
+Write only the two parts: no heading, no bold outside the text's bullet labels, no closing summary."""
 
-CITING = "- End every paragraph with the ids of the episodes it draws on in square brackets, for example [{ids}].\n"
-
-OPENING = """{text}
-
-END OF THE BRIEFING.
-
-Above is a weekly briefing. Write its opening paragraph: two or three sentences with the two or three most striking specific points, each with who made it. Use only what is in the text.
-{style}
-Write only the paragraph, without a heading or ids."""
+CITING = "- End every paragraph of the text with the ids of the episodes it draws on in square brackets, for example [{ids}].\n"
 
 WITH_TRANSCRIPTS = ("For each episode there are NOTES, a condensed map of it, and the TRANSCRIPT. Take the substance and detail from the "
                     "transcript. Take the spelling of names, and who said what, from the notes: the transcript is automatic, mishears "
@@ -260,18 +282,40 @@ def draft(ask, episodes: list[dict]) -> str:
     for title, brief, numbers in plan:
         full = 0 < sum(len(episodes[number - 1]["transcript"].split()) for number in numbers) <= TRANSCRIPTS
         ids = ", ".join(f"E{number}" for number in numbers)
-        text = ask(THEME.format(material=material(episodes, numbers, full), sources=WITH_TRANSCRIPTS if full else NOTES_ONLY,
-                                outline=outline, title=plain(title), brief=brief, words=max(120, round(words / len(plan), -1)), style=STYLE,
-                                citing=CITING.format(ids=ids) if len(numbers) > 1 else ""), 1500)
-        text = re.sub(r"(?m)^#+ .*\n?", "", text).strip()
+        given = material(episodes, numbers, full)
+        box, text = parts(ask(THEME.format(material=given, sources=WITH_TRANSCRIPTS if full else NOTES_ONLY,
+                                           outline=outline, title=plain(title), brief=brief, words=max(120, round(words / len(plan), -1)), style=STYLE,
+                                           citing=CITING.format(ids=ids) if len(numbers) > 1 else ""), 2000), given)
         if not text:
             raise DigestError(f"the model wrote nothing for a theme ({plain(title)})")
         if len(numbers) == 1 or not cited(text) or not set(cited(text)) <= set(numbers):
             text = CITED.sub("", text).rstrip() + f" [{ids}]"      # the plan knows the sources
-        sections.append(f"### {title}\n{text}")
-    body = "\n\n".join(sections)
-    opening = CITED.sub("", re.sub(r"(?m)^#+ .*\n?", "", ask(OPENING.format(text=body, style=STYLE), 400))).strip()
-    return f"{opening}\n\n{body}"
+        sections.append(f"### {title}\n{box}{text}")
+    return "\n\n".join(sections)
+
+
+def parts(answer: str, given: str) -> tuple[str, str]:
+    """(the summary as one quoted line, the text) of a section. They are written together so that the text does
+    not repeat the box. A sentence with a figure that is nowhere in the material is left out of the box. An
+    answer without the two parts is all text."""
+    answer = re.sub(r"(?m)^#+ .*\n?", "", answer).strip()
+    found = re.match(r"\W*SUMMARY\W*[ \n](.+?)\n\W*TEXT\W*(?:\n|$)(.*)", answer, re.S)
+    if not found:
+        return "", re.sub(r"(?m)^\W*(?:SUMMARY|TEXT)\b\W*", "", answer).strip()
+    known = explain.figures(given)
+    said = explain.SENTENCE_END.split(plain(re.sub(r"(?m)^\s*[-*•]\s+", "", CITED.sub("", found.group(1)))))
+    kept = [sentence for sentence in said if explain.figures(sentence) <= known]
+    if len(kept) < len(said):
+        print(f"{len(said) - len(kept)} summary sentence(s) left out: a figure that is not in the material", file=sys.stderr)
+    return f"> {' '.join(kept)}\n" if kept else "", found.group(2).strip()
+
+
+def headline(text: str) -> tuple[str, str, str]:
+    """(the summary's first sentence, the whole summary, the rest) of a theme's text. Without a summary, the
+    text's first sentence is both."""
+    found = re.match(r"> ([^\n]+)\n+", text)
+    summary = found.group(1).strip() if found else explain.SENTENCE_END.split(plain(CITED.sub("", text)))[0]
+    return explain.SENTENCE_END.split(summary)[0], summary, text[found.end():] if found else text
 
 
 CITED = re.compile(r"\s*[\[(]\s*(E\d+(?:\s*(?:,|;|and|&)\s*E\d+)*)\s*[\])]")
@@ -322,27 +366,36 @@ def hermes_ask():
         if choice.finish_reason != "stop" or not (choice.message.content or "").strip():
             raise DigestError(f"the main model's answer is not complete ({choice.finish_reason})")
         return choice.message.content.strip()
+    ask.model = model
     return ask
 
 
-def write(episodes: list[dict]) -> str:
-    """The digest's text: by Hermes' main model when PODNOTE_DIGEST_MODEL=hermes, and by the local model
-    otherwise or when that fails for any reason."""
+def write(episodes: list[dict]) -> tuple[str, str]:
+    """(the digest's text, the model that wrote it): Hermes' main model when PODNOTE_DIGEST_MODEL=hermes, and
+    the local model otherwise or when that fails for any reason."""
+    import podnote
     if os.environ.get("PODNOTE_DIGEST_MODEL", "").strip().lower() == "hermes":
         try:
-            text = draft(hermes_ask(), episodes)
+            ask = hermes_ask()
+            text = draft(ask, episodes)
             read_answer(text, len(episodes))
-            return text
+            return text, ask.model
         except Exception as error:               # the digest still goes out; the type only, as the text may hold a key
             print(f"Hermes' main model failed ({type(error).__name__}); writing with the local model", file=sys.stderr)
-    return write_locally(episodes)
+    with local_model() as ask:
+        return draft(ask, episodes), podnote.MODEL
 
 
-def write_locally(episodes: list[dict]) -> str:
-    """The digest's text by the local model, under the same model lock as the notes."""
+@contextmanager
+def local_model(private: bool = False):
+    """ask(prompt, most tokens) on the notes' text model, under the same model lock as the notes. private: the
+    prompt may hold what must not leave the local network, so a server anywhere else is refused."""
     import podnote
 
     def asking(base_url: str, headers: dict):
+        if private and not explain.private(base_url):
+            raise DigestError("the text model is not on the local network")
+
         def ask(prompt: str, most: int) -> str:
             text, finish = podnote.ask(base_url, headers, prompt, most)
             if finish != "stop":
@@ -351,13 +404,33 @@ def write_locally(episodes: list[dict]) -> str:
         return ask
 
     if os.environ.get("PODNOTE_BASE_URL"):
-        return draft(asking(os.environ["PODNOTE_BASE_URL"].rstrip("/"),
-                            {"Authorization": f"Bearer {os.environ.get('PODNOTE_API_KEY', '')}"}), episodes)
+        yield asking(os.environ["PODNOTE_BASE_URL"].rstrip("/"), {"Authorization": f"Bearer {os.environ.get('PODNOTE_API_KEY', '')}"})
+        return
     import omlx_client
     from model_arbiter import local_model_session
     with local_model_session("themes-digest", "poddigest", state_root=CACHE / "model-arbiter",
                              model=podnote.MODEL, operation="themes_digest") as config:
-        return draft(asking(config["base_url"], omlx_client.headers(config)), episodes)
+        yield asking(config["base_url"], omlx_client.headers(config))
+
+
+def background(answer: str, count: int, group: dict) -> tuple[list[dict | None], str]:
+    """(an explanation or None for each theme, why there are none at all) from the group's knowledge folder.
+    Only the local model is ever given that folder, and it never holds a digest up."""
+    themes = read_answer(answer, count)[1]
+    none = [None] * len(themes)
+    if not group.get("knowledge"):
+        return none, ""
+    try:
+        folder = podshows.inside_root(group["knowledge"])
+        if not folder.is_dir():
+            return none, "the knowledge folder was not found"
+        with local_model(private=True) as ask:
+            made = explain.explain(ask, [f"{plain(title)}\n\n{re.sub(r'(?m)^> ', '', CITED.sub('', text)).strip()}" for title, text in themes],
+                                   folder, group.get("reader", ""))
+        return made, "" if any(made) else "no article explained these themes"
+    except Exception as error:                   # the digest goes out without them
+        print(f"no explanations ({type(error).__name__})", file=sys.stderr)
+        return none, "the local model could not write them this time"
 
 
 # ---------------------------------------------------------------- the messages
@@ -375,6 +448,17 @@ def day(date: str) -> str:
     return f"{moment.day} {moment:%b}"
 
 
+def linked(text: str, link) -> str:
+    """The text with its [E1] marks as links (link(number) is one), each source once, at its last mention."""
+    marks = list(CITED.finditer(text))
+    for mark, later in reversed(list(zip(marks, marks[1:]))):
+        if cited(mark.group(0)) == cited(later.group(0)):
+            text = text[:mark.start()] + text[mark.end():]
+    text = LINKED.sub(lambda found: " (" + "; ".join(link(int(n)) for n in dict.fromkeys(re.findall(r"E(\d+)", found.group(2)))) + ")"
+                      + (found.group(3) or found.group(1)), text)          # the full stop goes after the links
+    return re.sub(r"\n\s*\n+", "\n\n", text).strip()
+
+
 def render(answer: str, episodes: list[dict], until: datetime, held: int = 0) -> list[str]:
     """The digest as chat messages: the opening, each theme with links to its episodes, the episode list."""
     opening, themes = read_answer(answer, len(episodes))
@@ -386,14 +470,7 @@ def render(answer: str, episodes: list[dict], until: datetime, held: int = 0) ->
         return (f"[{label}]({item['url']})" if item["url"].startswith("http") else label) + ("" if item["verified"] else " (unverified)")
 
     def prose(text: str) -> str:
-        marks = list(CITED.finditer(text))               # the same sources again and again: linked once, at the last
-        for mark, later in reversed(list(zip(marks, marks[1:]))):
-            if cited(mark.group(0)) == cited(later.group(0)):
-                text = text[:mark.start()] + text[mark.end():]
-        text = re.sub(r"(?m)^\s*[-*•] +", "", re.sub(r"\*\*|__|`", "", text))
-        text = LINKED.sub(lambda found: " (" + "; ".join(link(int(n)) for n in dict.fromkeys(re.findall(r"E(\d+)", found.group(2)))) + ")"
-                          + (found.group(3) or found.group(1)), text)          # the full stop goes after the links
-        return re.sub(r"\n\s*\n+", "\n\n", text).strip()
+        return linked(re.sub(r"(?m)^\s*(?:(?:[-*•]|>) +)+", "", re.sub(r"\*\*|__|`", "", text)), link)
 
     blocks = [prose(opening)] if opening else []
     for title, text in themes:
@@ -432,60 +509,194 @@ def split(heading: str, blocks: list[str]) -> list[str]:
             for number, part in enumerate(parts, 1)]
 
 
+# ---------------------------------------------------------------- the note
+
+def named(group: dict) -> str:
+    return f"{group['name']} podcasts" if group.get("name") else "Podcast themes"
+
+
+def week(until: datetime) -> str:
+    local = until.astimezone(ZONE)
+    return f"week to {local.day} {local:%B %Y}"
+
+
+def wikilink(path: Path, label: str) -> str:
+    """A link by its path from the notes folder's root, so that two notes of one name cannot be confused."""
+    target = path.relative_to(podshows.ROOT).with_suffix("").as_posix()
+    return f"[[{target}|{re.sub(r'[|#^]', ' ', plain(label))}]]"
+
+
+def digest_note(answer: str, model: str, episodes: list[dict], boxes: list[dict | None], why_none: str, group: dict,
+                until: datetime, held: int = 0, created: str = "", sample: bool = False) -> str:
+    """The digest as a note: each theme with its summary, its text and links and its explanation, then the episodes."""
+    _, themes = read_answer(answer, len(episodes))
+    names = [item["show"] for item in episodes]
+
+    def link(number: int) -> str:
+        item = episodes[number - 1]
+        label = item["show"] + (f", {day(item['published'])}" if names.count(item["show"]) > 1 else "")
+        return wikilink(item["path"], label) + ("" if item["verified"] else " (unverified)")
+
+    def prose(text: str) -> str:
+        return linked(re.sub(r"__|`|==", "", text), link)
+
+    now = notes.utc_now()
+    lines = ["---", "origin: agent", f"model: {model}", f'created: "{created or now}"', f'updated: "{now}"',
+             *([f"tags: [{', '.join(group['tags'])}]"] if group.get("tags") else []),
+             f"digest: {json.dumps(group.get('name') or 'All', ensure_ascii=False)}", f'covers_to: "{notes.utc(until)}"',
+             f"shows: {json.dumps(list(dict.fromkeys(names)), ensure_ascii=False)}", "---",
+             f"# {named(group)}: {week(until)}", ""]
+    shows = len(set(names))
+    lines += [f"{len(episodes)} episode{'s' * (len(episodes) > 1)} from {shows} show{'s' * (shows > 1)}"
+              + (" · sample, not the scheduled digest" if sample else ""), ""]
+    for (title, text), box in zip(themes, boxes):
+        shows = len({names[number - 1] for number in cited(text)})
+        _, summary, rest = headline(text)
+        lines += [f"## {plain(title)}", "", "> [!abstract] In short" + (f" · across {shows} shows" if shows > 1 else ""), f"> {summary}", "", prose(rest), ""]
+        if box:                                  # last, and in another colour than the summary
+            block = [f"**{box['question']}**", ""] + box["text"].split("\n") + (["", "**Terms**", ""] + [f"- {term}" for term in box["terms"]] if box["terms"] else [])
+            block += ["", "Read more: " + " · ".join(wikilink(item["path"], item["title"]) for item in box["articles"])]
+            lines += ["> [!example] In plain English"] + [f"> {line}".rstrip() for line in block] + [""]
+    used = set(cited(answer))
+    lines += ["## Episodes", ""]
+    for number, item in enumerate(episodes, 1):
+        remarks = ([] if item["verified"] else ["unverified"]) + ([] if number in used else ["not discussed above"])
+        lines.append(f"- {wikilink(item['path'], item['title'])} · {plain(item['show'])}" + (f", {day(item['published'])}" if day(item["published"]) else "")
+                     + (f" · [listen]({item['url']})" if item["url"].startswith("http") else "") + (f" ({', '.join(remarks)})" if remarks else ""))
+    if held:
+        lines.append(f"- {held} more episode{'s are' if held > 1 else ' is'} held for the next digest.")
+    made = ["> Themes and text: from the episodes' notes and transcripts. Opinions are the speakers' own."]
+    if any(boxes):
+        made.append("> In plain English: background written by the local model from your reference notes, not something said in the episodes. "
+                    "It explains how things work, not where the market stands now. The same model checked it, so it can still be wrong: the linked notes are the authority.")
+    elif why_none:
+        made.append(f"> No explanations: {why_none}.")
+    return "\n".join([*lines, "", "> [!info]- How this was made", *made]) + "\n"
+
+
+def note_path(group: dict, until: datetime, sample: bool = False) -> Path:
+    """Where this Monday's note goes. A file there that is not this digest is never written over."""
+    local = until.astimezone(ZONE)
+    stem = f"{local:%Y-%m-%d} - {group.get('name') or 'Podcast'} digest" + (" (sample)" if sample else "")
+    folder = podshows.digest_folder(group)
+    for number in range(1, 20):
+        path = folder / f"{stem}{f' {number}' if number > 1 else ''}.md"
+        if not path.exists():
+            return path
+        front = notes.read_front(path.read_text(encoding="utf-8", errors="replace"))
+        if front.get("digest") == (group.get("name") or "All") and str(front.get("covers_to")) == notes.utc(until):
+            return path
+    raise DigestError("no free name for the digest's note")
+
+
+def save_note(path: Path, text: str) -> None:
+    import podnote
+    problems = podnote.validate(text, episode=False)
+    if problems:
+        raise DigestError(f"the note does not meet the notes folder's standard: {', '.join(problems[:4])}")
+    atomic_write(path, text)
+
+
+def open_link(path: Path) -> str:
+    """A web link that opens this note in Obsidian. Chat apps make only web links tappable, so it goes to a
+    small page (PODNOTE_OPEN_URL, see docs/MANUAL.md) that hands the phone over to the app. What follows the #
+    stays in the phone's browser: the page's server is never told the vault or the note."""
+    page, vault = os.environ.get("PODNOTE_OPEN_URL", "").strip(), os.environ.get("PODNOTE_VAULT", "").strip()
+    if not page.startswith("https://") or not vault:
+        return ""
+    quoted = [urllib.parse.quote(part, safe="") for part in (vault, path.relative_to(podshows.ROOT).with_suffix("").as_posix())]
+    return f"{page}#vault={quoted[0]}&file={quoted[1]}"
+
+
+def headlines(answer: str, episodes: list[dict], group: dict, until: datetime, path: Path) -> list[str]:
+    """The chat message: each theme's title and one line, and the way to the note."""
+    blocks = []
+    for title, text in read_answer(answer, len(episodes))[1]:
+        unsure = not all(episodes[number - 1]["verified"] for number in cited(text))
+        blocks.append(f"**{plain(title)}**\n{headline(text)[0]}" + (" (unverified)" if unsure else ""))
+    link = open_link(path)
+    blocks.append(f"[Open the digest in Obsidian]({link})" if link else f"📄 {path.relative_to(podshows.ROOT).with_suffix('').as_posix()}")
+    return split(f"📚 **{named(group)}: {week(until)}**", blocks)
+
+
 # ---------------------------------------------------------------- one digest
 
-def compose(person: str, slot: str) -> dict:
-    """{"episodes": [ids], "messages": [texts]} of a person's digest due at this slot; both empty when no
-    note is waiting. Reads only."""
-    shows = shows_for(person)
+def compose(person: str, group: str, slot: str) -> dict:
+    """{"episodes": [ids], "messages": [texts]} of a person's digest of a group due at this slot, its note
+    saved; both empty when no note is waiting. Made again after a failure, it writes the same file."""
+    shows = shows_for(person, group)
     with store.transaction() as db:
         covered = {row["episode"] for row in db.execute("SELECT episode FROM digested WHERE person = ?", (person,))}
     waiting = collect(shows, {key: show["themes"][person] for key, show in shows.items()}, slot, covered)
     if not waiting:
         return {"episodes": [], "messages": []}
-    chosen = waiting[:MOST]
+    chosen, held = waiting[:MOST], len(waiting[MOST:])
     until = datetime.fromisoformat(slot.replace("Z", "+00:00"))
-    return {"episodes": [item["episode"] for item in chosen],
-            "messages": render(write(chosen), chosen, until, len(waiting) - len(chosen))}
+    made = podshows.group_settings(group)
+    answer, model = write(chosen)
+    read_answer(answer, len(chosen))
+    boxes, why_none = background(answer, len(chosen), made)
+    try:
+        path = note_path(made, until)
+        save_note(path, digest_note(answer, model, chosen, boxes, why_none, made, until, held))
+        messages = headlines(answer, chosen, made, until, path)
+    except (DigestError, OSError, ValueError) as error:          # the week is not lost: all of it goes to the chat
+        print(f"the digest's note was not saved ({error if isinstance(error, DigestError) else type(error).__name__})", file=sys.stderr)
+        messages = render(answer, chosen, until, held)
+        messages[-1] += "\n\n⚠️ The note could not be saved, so the whole digest is here."
+    return {"episodes": [item["episode"] for item in chosen], "messages": messages}
 
 
-def finish(person: str, slot: str, made: dict) -> None:
+def finish(person: str, group: str, slot: str, made: dict) -> None:
     """Record the digest and queue its messages, in one transaction. A slot already done changes nothing."""
     with store.transaction() as db:
-        if progress(db, person).get("done", "") >= slot:
+        if progress(db, person, group).get("done", "") >= slot:
             return
         for episode in made["episodes"]:
-            db.execute("INSERT INTO digested (person, episode, slot) VALUES (?, ?, ?)", (person, episode, slot))
+            db.execute("INSERT OR IGNORE INTO digested (person, episode, slot) VALUES (?, ?, ?)", (person, episode, slot))
         for message in made["messages"]:
             store.send_later(db, person, message)
-        save_progress(db, person, {"done": slot})
+        save_progress(db, person, {"done": slot}, group)
 
 
-def preview(until: str, days: int, names: str) -> str:
-    """A digest as it would be written, printed only."""
+def preview(until: str, days: int, names: str, group: str = "", save: bool = False) -> str:
+    """A digest as it would be written: the chat message and the note. Nothing is sent or recorded."""
     if until:
         end = datetime.combine(datetime.strptime(until, "%Y-%m-%d").date(), START, ZONE).astimezone(timezone.utc)
     else:
         end = datetime.now(timezone.utc)
-    registry = podshows.load()
+    registry, admin = podshows.load(), users.admin()[0]
+    if group and not podshows.known_group(group):
+        raise LookupError(f"no group called {group}")
     keys = [podshows.find(registry, name.strip()) for name in names.split(";") if name.strip()]
-    shows = {key: registry[key] for key in keys} if keys else shows_for(users.admin()[0])
+    shows = {key: registry[key] for key in keys} if keys else shows_for(admin, podshows.known_group(group) if group else None)
     begin = stamp(end - timedelta(days=days))
     waiting = collect(shows, dict.fromkeys(shows, begin), stamp(end), set())
     if not waiting:
-        return "No notes in that period: no digest would be sent."
-    chosen = waiting[:MOST]
-    return "\n\n--------\n\n".join(render(write(chosen), chosen, end, len(waiting) - len(chosen)))
+        return "No notes in that period: no digest would be made."
+    chosen, held = waiting[:MOST], len(waiting[MOST:])
+    made = podshows.group_settings(group)
+    answer, model = write(chosen)
+    boxes, why_none = background(answer, len(chosen), made)
+    path = note_path(made, end, sample=True)
+    text = digest_note(answer, model, chosen, boxes, why_none, made, end, held, sample=True)
+    if save:
+        save_note(path, text)
+    return "\n\n--------\n\n".join([*headlines(answer, chosen, made, end, path), text])
 
 
 def status() -> str:
     lines = []
     for person, user in users.load().items():
         shows = shows_for(person)
-        with store.transaction() as db:
-            entry = progress(db, person)
-        if shows or entry:
-            lines.append(f"{user.get('name', person)}: " + (", ".join(sorted(s["folder"] for s in shows.values())) or "no shows")
+        for group in sorted({show.get("group") or "" for show in shows.values()}):
+            made = podshows.group_settings(group)
+            with store.transaction() as db:
+                entry = progress(db, person, group)
+            lines.append(f"{user.get('name', person)}" + (f", {made['name']}" if group else "") + ": "
+                         + ", ".join(sorted(show["folder"] for show in shows_for(person, group).values()))
+                         + f". Notes in {podshows.digest_folder(made).relative_to(podshows.ROOT).as_posix()}"
+                         + (f", explained from {made['knowledge']}" if made.get("knowledge") else "")
                          + f". Last finished: {entry.get('done') or 'none yet'}."
                          + (f" Trying {entry['slot']} again at {entry['next_try']}." if entry.get("next_try") else ""))
     return "\n".join(lines) or "Nobody has a themes digest."
@@ -498,9 +709,17 @@ def main() -> int:
     trying.add_argument("--until", default="", help="a date: notes made before 07:00 that day (default: now)")
     trying.add_argument("--days", type=int, default=7)
     trying.add_argument("--shows", default="", help="shows separated by ';' (default: those in your digest)")
+    trying.add_argument("--group", default="", help="the shows and settings of this group")
+    trying.add_argument("--save", action="store_true", help="also save the note, marked as a sample")
     sub.add_parser("status")
+    grouping = sub.add_parser("group")
+    grouping.add_argument("name")
+    for name, what in (("shows", "shows separated by ';' to put in it"), ("folder", "where its digests go, from the notes folder's root"),
+                       ("knowledge", "the folder of reference notes its themes are explained from ('' for none)"),
+                       ("reader", "a sentence on who reads it and what they know"), ("tags", "the notes' tags, separated by commas")):
+        grouping.add_argument(f"--{name}", default=None, help=what)
     making = sub.add_parser("compose")
-    for name in ("person", "slot", "file"):
+    for name in ("person", "group", "slot", "file"):
         making.add_argument(name)
     args = parser.parse_args()
     refused = users.admin_only("make the themes digest")
@@ -509,9 +728,11 @@ def main() -> int:
         return 1
     try:
         if args.command == "compose":
-            atomic_json(args.file, compose(args.person, args.slot))
+            atomic_json(args.file, compose(args.person, args.group, args.slot))
+        elif args.command == "group":
+            print(podshows.change_group(args.name, args.shows, {name: getattr(args, name) for name in ("folder", "knowledge", "reader", "tags")}))
         else:
-            print(status() if args.command == "status" else preview(args.until, args.days, args.shows))
+            print(status() if args.command == "status" else preview(args.until, args.days, args.shows, args.group, args.save))
     except (DigestError, LookupError) as error:
         results.emit("STOPPED", str(error))
         return 1
