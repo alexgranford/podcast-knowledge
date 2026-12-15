@@ -67,7 +67,7 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
 | `scripts/podshows.py digest` | `podcast-shows-digest`, Mondays 07:15 | weekly summary of show registry changes (silent when there are none) |
 | `scripts/ytdlp_update.py` | `yt-dlp-update`, Sundays 05:40 | upgrades and tests yt-dlp, rolling back a broken release |
 | `scripts/podverify.py` | called by the queue | validates names, works, quotes and key claims against external sources |
-| `scripts/poddigest.py` | called by the queue, Mondays from 07:00 London time | the themes digest: what the week's episodes argued, for the shows you chose (see [The themes digest](#the-themes-digest)) |
+| `scripts/poddigest.py` | called by the queue, Mondays from 07:00 London time | the themes digests: what the week's episodes argued, for the shows you chose (see [The themes digest](#the-themes-digest)) |
 
 **Commands:**
 
@@ -79,8 +79,9 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
 | `podqueue.py export` | writes the store back as the files an earlier version reads, for a rollback |
 | `podshows.py quiet <show>[; <show>] = on\|off` | the admin: no message for each finished episode of these shows; failures are still reported |
 | `podshows.py themes <show>[; <show>] = on\|off` | the admin: these shows go into the Monday themes digest, from now on |
-| `poddigest.py preview [--until DATE] [--days N] [--shows "<show>; <show>"]` | writes a themes digest and prints it; saves and sends nothing |
-| `poddigest.py status` | which shows the digest covers, and where it got to |
+| `poddigest.py group <name> [--shows "<show>; <show>"] [--knowledge <folder>] [--reader <text>] [--tags <tag, tag>] [--folder <folder>]` | the admin: makes or changes a group of shows with a digest of its own; only what is given changes, and `''` clears a setting |
+| `poddigest.py preview [--until DATE] [--days N] [--shows "<show>; <show>" \| --group <name>] [--save]` | writes a themes digest and prints its message and its note; sends nothing, and saves nothing unless `--save` (a note marked as a sample) |
+| `poddigest.py status` | which shows each digest covers, where its notes go, and where it got to |
 
 **How it behaves:**
 
@@ -169,29 +170,58 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
 
 ### The themes digest
 
-A weekly read in place of, or beside, the message per episode: what the week's episodes argued, by theme, with links.
+A weekly read in place of, or beside, the message per episode: what the week's episodes argued, by theme. The digest is a note; the chat gets its headlines and a link to it.
 
 ```
 📚 **Podcast themes: week to <date>**
 
-<the two or three most striking points>
-
 **<a theme, as a claim>**
-_Across <n> shows_
-<the argument, who made it, the cases and figures> ([<show>](<episode link>))
+<its main point, in one sentence>
 
-**Episodes**
-• <show>: [<episode>](<episode link>), <date>
+[Open the digest in Obsidian](<link>)
 ```
 
+**The note** goes to `_Digests` in the podcasts folder, as `<date> - <group> digest.md`. Each theme has three parts:
+
+- **In short** — a box with one paragraph: the theme's main point and the figures that carry it. Its first sentence is the line in the chat.
+- **The text** — goes on from the box without repeating it: the reasoning, the cases, the objections, as bullets where several things stand side by side, with links to the episodes' notes.
+- **In plain English** — a box in another colour that explains the idea behind the theme, when the group has a knowledge folder (below).
+
+The episodes, with links, come last. The note has no `source_url`, so `Podcasts.base` does not list it as an episode.
+
 - **When** — on Mondays from 07:00 London time, summer and winter, at the queue's next turn and before the next episode. A missed Monday is caught up in one digest.
+- **Groups** — shows in a group have a digest of their own; the others share one. Each group has its own note, message, progress and retries.
 - **What** — every note made before that Monday 07:00 since the show was added, and in no earlier digest. One episode is enough; none sends nothing. Above 15 episodes, the rest wait for the next one.
 - **Two phases** — the model plans the themes from the notes, where every subject is in view, then writes each theme from its own episodes' transcripts, where the detail is. A transcript already cleaned away (`PODNOTE_KEEP_DAYS`) leaves the notes.
 - **What the code decides** — the episode list, the links, "across n shows" and the marks. A digest whose themes cannot be traced to its episodes is refused.
 - **Unverified** — a note the validation pass has not finished with goes in, marked "(unverified)". It is not repeated once checked.
 - **Which model** — the local text model, or with `PODNOTE_DIGEST_MODEL=hermes` the main model set in Hermes. That is a plain request: no agent, tools or memory, so nothing said in a podcast can make it act. If it fails, the local model writes the digest. If Hermes' main model is hosted, the notes and transcripts in the digest are sent to it.
-- **Sending** — through the outbox, in the transaction that records the episodes as covered. A long digest is several numbered messages.
+- **Figures** — a sentence with a figure that is nowhere in the material is left out of the summary box.
+- **Sending** — the note is saved first; the message goes through the outbox, in the transaction that records the episodes as covered. When the note cannot be saved, or does not meet your folder's rules, the chat gets the whole digest. A note of the same name that is not this digest is never written over.
 - **Failures** — tried again 1, 3, 6 and 12 hours after the first; then the admin is told, and the episodes go into next Monday's.
+
+**A group, and explanations from your own notes**
+
+```bash
+scripts/poddigest.py group Gardening --shows "<show>; <show>" --knowledge "Library/Gardening" \
+  --reader "The reader is new to gardening and wants to learn it properly." --tags "gardening"
+```
+
+With `--knowledge`, each theme is explained from that folder of reference notes: any Markdown articles, with definitions from a `Glossary.md` (`### term`, then its meaning) if there is one.
+
+- **How** — the model names the ideas a theme rests on that the library teaches, reads up to three articles, and answers one question from them, with the terms the theme uses and links to the articles.
+- **What is refused** — an explanation with a figure from nowhere or a dated one, one that retells the episode, one beside the theme's subject, and one that fails either check: each sentence against the articles, then a second opinion from the model's own knowledge. It may correct itself once. A theme left without one has no box, and no idea is explained twice in a digest.
+- **Not an authority** — the model that writes the boxes also checks them, so an error can slip through; the linked articles are there to check against.
+- **Private** — the folder is read only by the local text model, and only when its server is on this machine or the local network; the code checks the address. Hermes' main model is never given the folder or what is made from it. The finished digest is an ordinary note, though: an agent you ask to read it sends it to its own model.
+- **Never in the way** — it has 15 minutes a digest; whatever fails, the digest goes out without it.
+
+**The link that opens Obsidian**
+
+Chat apps make only web links tappable, so the message links to a small page that hands over to the app.
+
+- `PODNOTE_OPEN_URL` — the page's address. `docs/open/index.html` is the page: host a copy on any HTTPS site, or use this project's, `https://alexgranford.github.io/podcast-knowledge/open/`.
+- `PODNOTE_VAULT` — the vault's name, as Obsidian shows it on the phone. `PODNOTE_ROOT` must be the vault's top folder.
+- The vault and the note come after the `#` of the link, which a browser does not send to the page's server. Without both settings the message names the note's path instead.
 
 ### Queueing past episodes by title
 
@@ -287,6 +317,7 @@ One installation can serve the admin (who owns the notes folder, the model serve
 | `PODNOTE_MODEL` | optional | `gemma-4-26B-A4B-it-qat-4bit` | text model id |
 | `PODNOTE_BASE_URL`, `PODNOTE_API_KEY` | optional | — | a separate OpenAI-compatible server or hosted API for writing the notes |
 | `PODNOTE_DIGEST_MODEL` | optional | — | `hermes`: the themes digest is written by the main model set in Hermes, and by the local one when that fails; unset: by the local one |
+| `PODNOTE_OPEN_URL`, `PODNOTE_VAULT` | optional | — | the page that opens Obsidian, and your vault's name: both are needed for a link to the digest's note in the chat |
 | `PODNOTE_BRAVE_API_KEY` | optional | — | web search (Brave Search API) for claim evidence and the names of cited books |
 | `PODNOTE_NOTES_DIR` | optional | `Podcasts` | podcasts folder inside `PODNOTE_ROOT`: one folder per show, plus `Podcasts.base` and `Shows.md` |
 | `PODNOTE_KEEP_DAYS` | optional | `30` | days an episode's transcript and working files are kept after their last use |
@@ -428,6 +459,7 @@ erDiagram
     PERSON }o--o{ EPISODE : "asks for"
     SHOW ||--o{ HOST : "is hosted by"
     SHOW ||--|{ SOURCE : "is published on"
+    SHOW }o--o| DIGEST_GROUP : "is digested in"
     SOURCE ||--o{ FEED_WATCH : "is watched through"
     SHOW ||--o{ EPISODE : publishes
     EPISODE ||--o| QUEUE_ENTRY : "waits as"
@@ -469,6 +501,7 @@ erDiagram
 | `monitor_since` | when monitoring last began (its first follower, or the first again after none); only episodes released since are queued |
 | `quiet` | the people who want no message for each finished episode |
 | `themes` | whose themes digest it is in, and since when (`{person: time}`) |
+| `group` | the digest group it is in (its key); unset means the general digest |
 | `hosts` | its hosts (below) |
 | `fixes` | name corrections learned for this show (`wrong → right`) |
 | `advertisers` | sponsors named in its show notes, with the date last seen (kept 90 days) |
@@ -534,7 +567,17 @@ erDiagram
 | `person`, `episode` | whose digest (their key), and the episode's job id |
 | `slot` | the Monday 07:00 it was covered for |
 
-- **Progress** — the last Monday done, and any retries, are in the store's `meta` table, one entry per person (`themes:<person>`).
+- **Progress** — the last Monday done, and any retries, are in the store's `meta` table, one entry per person and group (`themes:<person>`, `themes:<person>:<group>`).
+
+**Digest group** (`digests.json`, keyed by its name in lower case)
+
+| field | meaning |
+| --- | --- |
+| `name` | as it stands in the note's title and file name |
+| `folder` | where its notes go, from `PODNOTE_ROOT`; unset means `_Digests` in the podcasts folder |
+| `knowledge` | the folder of reference notes its themes are explained from; unset means no explanations |
+| `reader` | a sentence on who reads it, for the explanations |
+| `tags` | the tags of its notes |
 
 **Feed watch**
 
@@ -695,6 +738,7 @@ scripts/files.py                the one atomic writer: text, bytes, JSON
 scripts/languages.py            episode language: codes, names, detection
 scripts/podqueue.py             the queue in front of podnote (Hermes cron)
 scripts/poddigest.py            the weekly themes digest: planned from the notes, written from the transcripts
+scripts/explain.py              a digest's plain-English boxes, from your own reference notes (local model only)
 scripts/store.py                the queue's SQLite store: jobs, requests, outbox, digest entries
 scripts/podmonitor.py           followed shows (Apple and YouTube) -> new episodes -> queue (Hermes cron)
 scripts/podshows.py             show registry: hosts, links, language, followers, fixes, advertisers; Shows.md

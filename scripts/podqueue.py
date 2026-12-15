@@ -86,7 +86,7 @@ RETRY_HOURS = (1, 3, 6, 12)            # after the first failure; a fifth failur
 RUN_TIMEOUT = 40 * 60                  # podnote + verification stay below Hermes' one-hour script limit
 RESUMES = 6                            # runs a long episode may take on (40 minutes each) while each saves work
 VERIFY_TIMEOUT = 15 * 60
-DIGEST_TIMEOUT = 30 * 60               # the weekly themes digest: up to about ten model calls, and any wait for the model
+DIGEST_TIMEOUT = 45 * 60               # a themes digest: about ten model calls, up to 15 minutes of explanations, any wait for the model
 
 # podnote marks a failure a later try may fix with a "RETRY: later" line; these STOPPED reasons count too:
 # a run stopped by the time limit, and the model server's load and health errors from the ASR layer
@@ -775,9 +775,9 @@ def tick() -> str:
             due = next((url for url in queue
                         if parse_iso(state.get(url, {}).get("next_try", "1970-01-01T00:00:00Z")) <= now()), None)
         import poddigest
-        person, slot = poddigest.due(now())
-        if person:                                      # Monday's themes digest goes before the next episode
-            return digest_turn(person, slot)
+        person, group, slot = poddigest.due(now())
+        if person:                                      # Monday's themes digests go before the next episode
+            return digest_turn(person, group, slot)
         if due is None or verification_due(VERIFY_OVERDUE):   # idle, or a retry long overdue: its turn
             retry_verification()
             return ""
@@ -858,19 +858,19 @@ def tick() -> str:
             return message
 
 
-def digest_turn(person: str, slot: str) -> str:
+def digest_turn(person: str, group: str, slot: str) -> str:
     """Write the themes digest due at this slot (poddigest) and queue its messages. A failure is tried again
     after RETRY_HOURS like an episode's; after the last one the admin is told and its episodes wait for the
     next Monday. Returns the admin's message, or ""."""
     import poddigest
     draft = STATE / "themes-digest.json"
     draft.unlink(missing_ok=True)
-    done = run_owned([sys.executable, str(HERE / "poddigest.py"), "compose", person, slot, str(draft)], DIGEST_TIMEOUT)
+    done = run_owned([sys.executable, str(HERE / "poddigest.py"), "compose", person, group, slot, str(draft)], DIGEST_TIMEOUT)
     if done is not None and done[0] == 0 and draft.is_file():
         made = json.loads(draft.read_text(encoding="utf-8"))
-        poddigest.finish(person, slot, made)
+        poddigest.finish(person, group, slot, made)
         draft.unlink(missing_ok=True)
-        log_line = f"themes digest\t{len(made['episodes'])} episodes, {len(made['messages'])} messages\t{slot}"
+        log_line = f"themes digest{f' ({group})' if group else ''}\t{len(made['episodes'])} episodes, {len(made['messages'])} messages\t{slot}"
         append_line(STATE / "done.txt", f"{iso(now())}\t{log_line}")
         return ""
     output = done[1] if done is not None else ""
@@ -880,17 +880,17 @@ def digest_turn(person: str, slot: str) -> str:
     reason = stopped or (f"timed out after {DIGEST_TIMEOUT // 60} minutes" if done is None else
                          (output.strip().splitlines() or ["it failed without a message"])[-1][:300])
     with store.transaction() as db:
-        entry = poddigest.progress(db, person)
+        entry = poddigest.progress(db, person, group)
         if entry.get("slot") != slot:                   # the first failure for this Monday
             entry = {"done": entry.get("done", ""), "slot": slot, "attempts": 0, "first_failure": iso(now())}
         if entry["attempts"] < len(RETRY_HOURS):
             entry["next_try"] = iso(parse_iso(entry["first_failure"]) + timedelta(hours=RETRY_HOURS[entry["attempts"]]))
             entry["attempts"] += 1
-            poddigest.save_progress(db, person, entry)
+            poddigest.save_progress(db, person, entry, group)
             return ""
-        poddigest.save_progress(db, person, {"done": slot})
+        poddigest.save_progress(db, person, {"done": slot}, group)
     append_line(STATE / "failed.txt", f"{iso(now())}\tthemes digest\t{reason}")
-    return (f"🔴 The Monday themes digest could not be written ({len(RETRY_HOURS) + 1} tries). {plain_reason(reason)} "
+    return (f"🔴 The Monday themes digest{f' ({group})' if group else ''} could not be written ({len(RETRY_HOURS) + 1} tries). {plain_reason(reason)} "
             f"Its episodes go into next Monday's.")
 
 
