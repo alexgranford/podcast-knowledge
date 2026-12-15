@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Open in Obsidian</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 18px/1.5 system-ui, sans-serif; max-width: 26rem; margin: 22vh auto 0; padding: 0 1.5rem; text-align: center; }
+  a { display: block; margin: 1.5rem 0; padding: 1rem; border-radius: 12px; background: #6d4aff; color: #fff; text-decoration: none; font-weight: 600; }
+  p { opacity: .75; font-size: 1rem; }
+</style>
+<h1 id="name">Open in Obsidian</h1>
+<a id="open" hidden>Open the note</a>
+<p id="hint">This link does not name a note.</p>
+<script>
+  // The vault and the note come after the # of the address, which a browser never sends to the server.
+  const given = new URLSearchParams(location.hash.slice(1).replace(/\+/g, "%2B"));
+  const vault = given.get("vault"), file = given.get("file");
+  if (vault && file) {
+    const target = "obsidian://open?vault=" + encodeURIComponent(vault) + "&file=" + encodeURIComponent(file);
+    const button = document.getElementById("open");
+    button.href = target;
+    button.hidden = false;
+    document.getElementById("name").textContent = file.split("/").pop();
+    document.getElementById("hint").textContent = "If Obsidian opens another note, wait for it to sync and tap again.";
+    location.href = target;
+  }
+</script>
+</html>
