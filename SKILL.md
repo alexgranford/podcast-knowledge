@@ -1,7 +1,7 @@
 ---
 name: podcast-knowledge
 description: Use when the user sends an Apple Podcasts or YouTube episode link, a show to follow, or a title search, and wants a knowledge note in Markdown (for example in an Obsidian vault), in the episode's own language.
-version: 6.2.0
+version: 6.3.0
 required_environment_variables:
   - name: OMLX_BASE_URL
     prompt: Address of the model server (oMLX or any OpenAI-compatible server), e.g. http://<host>:8000
@@ -116,6 +116,21 @@ with the single line it prints:
 | "<show>: YouTube first" / "prefer Apple for <show>" (admin) | `<python> <skill-dir>/scripts/podshows.py priority <show> = youtube, apple` (or `apple, youtube`) |
 | "<show> is in <language>" (also the answer to the monitor's language question, which only the admin is asked) | `<python> <skill-dir>/scripts/podshows.py language <show> = <language>` |
 
+The admin can also choose what reaches them from the shows they follow (both commands take several shows,
+separated by `; `, and change none if one is not found):
+
+| The admin says | Run |
+| --- | --- |
+| "don't message me for each episode of <show>" / "mute <show>" | `<python> <skill-dir>/scripts/podshows.py quiet <show>; <show> = on` (`= off` brings the messages back) |
+| "put <show> in my Monday digest" / "a weekly digest of <show>" | `<python> <skill-dir>/scripts/podshows.py themes <show>; <show> = on` (`= off` takes it out) |
+| "what would the digest say?" / "try the digest" | `<python> <skill-dir>/scripts/poddigest.py preview --shows "<show>; <show>"` (prints it; sends and saves nothing) |
+| "which shows are in the digest?" | `<python> <skill-dir>/scripts/poddigest.py status` |
+
+A quiet show's episodes are still made, and a failure is still reported. The **themes digest** is what the
+episodes argued, sent by the queue on Mondays from 07:00 London time; never write, resend or shorten it
+yourself. Quiet and the digest are separate settings: to replace the messages with the digest, set both. It is
+not `podshows.py digest`, the weekly summary of registry changes.
+
 `<show>` may be a fragment of its name, its Apple Podcasts link or a linked YouTube link; to follow a show
 never processed before, give its show link (the one without `?i=`). Only episodes released after that are
 queued. Following a show links its YouTube channel automatically when Wikidata names it; a linked show is
@@ -136,7 +151,7 @@ use the admin's named-person commands below rather than claiming the member must
   shows they follow and the episodes they asked for: asking for one already queued adds them to it, and
   for one already made sends its message at once, neither counting toward the daily limit. The admin is
   told of each of these.
-- **Changing a show** (hosts, YouTube links, language), managing people, running the queue worker or the
+- **Changing a show** (hosts, YouTube links, language), the quiet and themes settings, managing people, running the queue worker or the
   show monitor by hand and reading the weekly digest are the admin's. A script refuses anyone else with
   one line: pass it on as it is.
 - Someone new is added the first time they ask for something; nothing to do.

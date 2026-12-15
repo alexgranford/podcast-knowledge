@@ -67,6 +67,7 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
 | `scripts/podshows.py digest` | `podcast-shows-digest`, Mondays 07:15 | weekly summary of show registry changes (silent when there are none) |
 | `scripts/ytdlp_update.py` | `yt-dlp-update`, Sundays 05:40 | upgrades and tests yt-dlp, rolling back a broken release |
 | `scripts/podverify.py` | called by the queue | validates names, works, quotes and key claims against external sources |
+| `scripts/poddigest.py` | called by the queue, Mondays from 07:00 London time | the themes digest: what the week's episodes argued, for the shows you chose (see [The themes digest](#the-themes-digest)) |
 
 **Commands:**
 
@@ -76,6 +77,10 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
 | `podqueue.py list` | the queue, and any messages waiting to go out |
 | `podqueue.py remove <position\|link>`, `move <position\|link> <to>` | the admin changes the queue |
 | `podqueue.py export` | writes the store back as the files an earlier version reads, for a rollback |
+| `podshows.py quiet <show>[; <show>] = on\|off` | the admin: no message for each finished episode of these shows; failures are still reported |
+| `podshows.py themes <show>[; <show>] = on\|off` | the admin: these shows go into the Monday themes digest, from now on |
+| `poddigest.py preview [--until DATE] [--days N] [--shows "<show>; <show>"]` | writes a themes digest and prints it; saves and sends nothing |
+| `poddigest.py status` | which shows the digest covers, and where it got to |
 
 **How it behaves:**
 
@@ -90,7 +95,7 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
 
   Anything else (a removed video, a bad link, an incomplete note) is reported at once; the old note stays. Retries are silent.
 - **Long episodes** — a run stops podnote at 40 minutes (Hermes allows a script one hour), and transcription runs at about seven times real time, so an episode over about three hours needs several runs. A run stopped by the time limit that saved new work carries on at the next tick, up to six times, without counting as a failure.
-- **Validation retries** — a failed pass is retried on its own 1, 3, 6 and 12 hours after its latest try: when the queue has nothing due, or on any tick once six hours late, so a busy queue cannot starve it.
+- **Validation retries** — a failed pass is retried on its own 1, 3, 6 and 12 hours after its latest try: when the queue has nothing due, or on any tick once six hours late, so a busy queue cannot starve it. After the last try the note itself says "Not verified" in its verification log; a later check that succeeds replaces the line.
 - **Files** — `queue.txt` and `queue-state.json` are read-only exports of the store; `done.txt` and `failed.txt` are logs.
 - **Cache** — each episode's folder (`PODNOTE_CACHE/jobs/podcast-<id>/` or `youtube-<id>/`) keeps the transcript, part notes and records. The audio goes when the transcript is complete; the folder after `PODNOTE_KEEP_DAYS` days unused. At most once a day; queued episodes and the notes are never touched.
 
@@ -160,6 +165,34 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
 - **The link** — the note's `source_url`, keeping only the query that names the episode (Apple's `i=`, YouTube's `v=`).
 - **A failure** — 🔴, the show and episode, and the reason in plain words.
 
+- **Quiet shows** — a person is sent no 🟢 for a show they made quiet. The note is made as usual, others still get theirs, and 🔴 is never held back.
+
+### The themes digest
+
+A weekly read in place of, or beside, the message per episode: what the week's episodes argued, by theme, with links.
+
+```
+📚 **Podcast themes: week to <date>**
+
+<the two or three most striking points>
+
+**<a theme, as a claim>**
+_Across <n> shows_
+<the argument, who made it, the cases and figures> ([<show>](<episode link>))
+
+**Episodes**
+• <show>: [<episode>](<episode link>), <date>
+```
+
+- **When** — on Mondays from 07:00 London time, summer and winter, at the queue's next turn and before the next episode. A missed Monday is caught up in one digest.
+- **What** — every note made before that Monday 07:00 since the show was added, and in no earlier digest. One episode is enough; none sends nothing. Above 15 episodes, the rest wait for the next one.
+- **Two phases** — the model plans the themes from the notes, where every subject is in view, then writes each theme from its own episodes' transcripts, where the detail is. A transcript already cleaned away (`PODNOTE_KEEP_DAYS`) leaves the notes.
+- **What the code decides** — the episode list, the links, "across n shows" and the marks. A digest whose themes cannot be traced to its episodes is refused.
+- **Unverified** — a note the validation pass has not finished with goes in, marked "(unverified)". It is not repeated once checked.
+- **Which model** — the local text model, or with `PODNOTE_DIGEST_MODEL=hermes` the main model set in Hermes. That is a plain request: no agent, tools or memory, so nothing said in a podcast can make it act. If it fails, the local model writes the digest. If Hermes' main model is hosted, the notes and transcripts in the digest are sent to it.
+- **Sending** — through the outbox, in the transaction that records the episodes as covered. A long digest is several numbered messages.
+- **Failures** — tried again 1, 3, 6 and 12 hours after the first; then the admin is told, and the episodes go into next Monday's.
+
 ### Queueing past episodes by title
 
 ```bash
@@ -221,7 +254,8 @@ One installation can serve the admin (who owns the notes folder, the model serve
 | search a show by title | yes | yes, within the same limit |
 | finished-note messages | every note | the shows they follow and the episodes they asked for (one already made is sent at once) |
 | make, re-make or verify a note directly, pause the queue | yes | no: their links go through the queue |
-| run the queue worker or the show monitor, read the weekly digest | yes (and cron) | no |
+| run the queue worker or the show monitor, read the weekly digest of registry changes | yes (and cron) | no |
+| make shows quiet, get the Monday themes digest | yes | no |
 | failures | all | the episodes they asked for |
 | hosts, YouTube links, show language, people | yes | no |
 
@@ -252,6 +286,7 @@ One installation can serve the admin (who owns the notes folder, the model serve
 | `OMLX_ASR_MODEL` | optional | `Qwen3-ASR-1.7B-8bit` | speech-recognition model id |
 | `PODNOTE_MODEL` | optional | `gemma-4-26B-A4B-it-qat-4bit` | text model id |
 | `PODNOTE_BASE_URL`, `PODNOTE_API_KEY` | optional | — | a separate OpenAI-compatible server or hosted API for writing the notes |
+| `PODNOTE_DIGEST_MODEL` | optional | — | `hermes`: the themes digest is written by the main model set in Hermes, and by the local one when that fails; unset: by the local one |
 | `PODNOTE_BRAVE_API_KEY` | optional | — | web search (Brave Search API) for claim evidence and the names of cited books |
 | `PODNOTE_NOTES_DIR` | optional | `Podcasts` | podcasts folder inside `PODNOTE_ROOT`: one folder per show, plus `Podcasts.base` and `Shows.md` |
 | `PODNOTE_KEEP_DAYS` | optional | `30` | days an episode's transcript and working files are kept after their last use |
@@ -397,6 +432,8 @@ erDiagram
     SHOW ||--o{ EPISODE : publishes
     EPISODE ||--o| QUEUE_ENTRY : "waits as"
     PERSON ||--o{ MESSAGE : "is sent"
+    EPISODE ||--o{ DIGEST_ENTRY : "is covered by"
+    PERSON ||--o{ DIGEST_ENTRY : "is sent in"
     EPISODE ||--o| JOB : "is worked in"
     EPISODE ||--o| NOTE : "is written as"
     JOB ||--o{ ASR_WINDOW : "is transcribed in"
@@ -430,6 +467,8 @@ erDiagram
 | `wikidata`, `wikidata_presenters` | its Wikidata item and the presenters listed there |
 | `followers` | the people who follow it; the show is monitored while there is one |
 | `monitor_since` | when monitoring last began (its first follower, or the first again after none); only episodes released since are queued |
+| `quiet` | the people who want no message for each finished episode |
+| `themes` | whose themes digest it is in, and since when (`{person: time}`) |
 | `hosts` | its hosts (below) |
 | `fixes` | name corrections learned for this show (`wrong → right`) |
 | `advertisers` | sponsors named in its show notes, with the date last seen (kept 90 days) |
@@ -487,6 +526,15 @@ erDiagram
 | `state` | `pending`, `sending`, `sent`, `skipped` (nowhere to send it, or blocked) or `failed` (given up) |
 | `attempts`, `next_try`, `error` | tries so far, when the next is due, what went wrong last |
 | `created`, `done` | when it was written and when it was settled |
+
+**Digest entry** (an episode covered by a person's themes digest; one row per person and episode)
+
+| field | meaning |
+| --- | --- |
+| `person`, `episode` | whose digest (their key), and the episode's job id |
+| `slot` | the Monday 07:00 it was covered for |
+
+- **Progress** — the last Monday done, and any retries, are in the store's `meta` table, one entry per person (`themes:<person>`).
 
 **Feed watch**
 
@@ -646,7 +694,8 @@ scripts/web.py                  the polite HTTP client for reference APIs (User-
 scripts/files.py                the one atomic writer: text, bytes, JSON
 scripts/languages.py            episode language: codes, names, detection
 scripts/podqueue.py             the queue in front of podnote (Hermes cron)
-scripts/store.py                the queue's SQLite store: jobs, requests, outbox
+scripts/poddigest.py            the weekly themes digest: planned from the notes, written from the transcripts
+scripts/store.py                the queue's SQLite store: jobs, requests, outbox, digest entries
 scripts/podmonitor.py           followed shows (Apple and YouTube) -> new episodes -> queue (Hermes cron)
 scripts/podshows.py             show registry: hosts, links, language, followers, fixes, advertisers; Shows.md
 scripts/podsearch.py            queue a show's episodes whose titles match a phrase

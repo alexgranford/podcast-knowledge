@@ -6,7 +6,8 @@ one finishes an episode and queues its messages, so a crash can never leave them
               attempts, language, language_source, peek, force, next_try, first_failure, resumes, last_reason)
     requests  a person asking for an episode (when, person, link, joined: it was queued or made already)
     outbox    a message for one person: pending, sending, sent, skipped or failed; attempts, next_try, error
-    meta      key/value: when the files of before were imported
+    digested  an episode covered by a person's weekly themes digest, and by which Monday's
+    meta      key/value: when the files of before were imported; where each person's digest got to
 
 `transaction()` takes the write lock (BEGIN IMMEDIATE) and is re-entrant within a process, so a helper
 called inside it joins it. Nothing slow (a lookup, a model run, a send) happens inside one.
@@ -36,6 +37,8 @@ CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, created TEXT NOT NULL
                                    attempts INTEGER NOT NULL DEFAULT 0, next_try TEXT NOT NULL,
                                    error TEXT NOT NULL DEFAULT '', done TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS outbox_due ON outbox (state, next_try);
+CREATE TABLE IF NOT EXISTS digested (person TEXT NOT NULL, episode TEXT NOT NULL, slot TEXT NOT NULL,
+                                     PRIMARY KEY (person, episode));
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 _local = threading.local()

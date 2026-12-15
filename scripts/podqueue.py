@@ -67,6 +67,7 @@ sys.path.insert(0, str(HERE))
 import settings  # noqa: E402,F401  (importing it loads the project .env)
 from files import atomic_write  # noqa: E402
 import languages  # noqa: E402
+import notes  # noqa: E402
 import notify  # noqa: E402
 import results  # noqa: E402  (what podnote reports)
 import podshows  # noqa: E402
@@ -85,6 +86,7 @@ RETRY_HOURS = (1, 3, 6, 12)            # after the first failure; a fifth failur
 RUN_TIMEOUT = 40 * 60                  # podnote + verification stay below Hermes' one-hour script limit
 RESUMES = 6                            # runs a long episode may take on (40 minutes each) while each saves work
 VERIFY_TIMEOUT = 15 * 60
+DIGEST_TIMEOUT = 30 * 60               # the weekly themes digest: up to about ten model calls, and any wait for the model
 
 # podnote marks a failure a later try may fix with a "RETRY: later" line; these STOPPED reasons count too:
 # a run stopped by the time limit, and the model server's load and health errors from the ASR layer
@@ -185,11 +187,20 @@ def joined(person: str, user: dict, url: str, ref: sources.Ref, peek: dict | Non
     if users.is_admin(user):
         return ""
     if made:
-        tell(person, note_message(url, str(made)))
-        tell_admin(f"👤 {user['name']} asked for {what_episode(ref, peek)} (made already; sent)")
-        return " Its summary is on its way to you."
+        wanted = wanting([person], str(made))
+        if wanted:
+            tell(person, note_message(url, str(made)))
+        tell_admin(f"👤 {user['name']} asked for {what_episode(ref, peek)} (made already{'; sent' if wanted else ''})")
+        return " Its summary is on its way to you." if wanted else ""
     tell_admin(f"👤 {user['name']} asked for {what_episode(ref, peek)} (queued already)")
-    return " You will get its note when it is made."
+    return "" if podshows.is_quiet(podshows.show_for(show_of(ref, peek)), person) else " You will get its note when it is made."
+
+
+def wanting(people: list[str], note_path: str) -> list[str]:
+    """Those of these people who want this finished episode's message: everyone except who made its show
+    quiet. The one rule for every finished-episode message; failures never ask it."""
+    show = podshows.show_of_note(note_path)
+    return [person for person in people if not podshows.is_quiet(show, person)]
 
 
 def tell(person: str, text: str) -> None:
@@ -514,15 +525,29 @@ def verification_failed(status: str) -> bool:
 
 def schedule_verification(note_path: str, tries: int = 0) -> None:
     """Try a failed verification pass again later (RETRY_HOURS after its latest failed try), without remaking
-    the note; after the last try it is logged in failed.txt. Never reported on Telegram."""
+    the note; after the last try it is logged in failed.txt and the note says so. Never reported on Telegram."""
     path = STATE / "verify-retry.json"
     retries = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     if tries >= len(RETRY_HOURS):
         retries.pop(note_path, None)
         append_line(STATE / "failed.txt", f"{iso(now())}\tverification\tgave up after {tries} retries\t{note_path}")
+        mark_unverified(note_path)
     else:
         retries[note_path] = {"tries": tries + 1, "next_try": iso(now() + timedelta(hours=RETRY_HOURS[tries]))}
     atomic_write(path, json.dumps(retries, indent=2, sort_keys=True) + "\n")
+
+
+def mark_unverified(note_path: str) -> None:
+    """Say in the note that its check never finished. The line sits in the callout the check itself writes,
+    so a later check that succeeds replaces it."""
+    path = Path(note_path)
+    if not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    if "> [!info]- Verification log" in text:
+        return
+    text = re.sub(r'(?m)^updated: .*$', f'updated: "{notes.utc_now()}"', text, count=1)
+    atomic_write(path, text.rstrip("\n") + "\n\n> [!info]- Verification log\n> - Not verified: the check did not finish.\n")
 
 
 def verification_due(late: timedelta = timedelta(0)) -> str:
@@ -749,6 +774,10 @@ def tick() -> str:
             queue, state = store.queue(db)
             due = next((url for url in queue
                         if parse_iso(state.get(url, {}).get("next_try", "1970-01-01T00:00:00Z")) <= now()), None)
+        import poddigest
+        person, slot = poddigest.due(now())
+        if person:                                      # Monday's themes digest goes before the next episode
+            return digest_turn(person, slot)
         if due is None or verification_due(VERIFY_OVERDUE):   # idle, or a retry long overdue: its turn
             retry_verification()
             return ""
@@ -779,9 +808,11 @@ def tick() -> str:
                 log_done(f"{iso(now())}\t{due}\t{status.split(' ')[0] or 'complete'}\t{note}")
                 finish(due, queue, state)
                 message = note_message(due, note_path)
-                for key in recipients(due, entry):             # members: everyone who asked, the show's followers
+                for key in wanting(recipients(due, entry), note_path):   # members: who asked, the show's followers
                     store.send_later(db, key, message)
                 admin, person = users.admin()
+                if not wanting([admin], note_path):
+                    return ""
                 if person.get("deliver"):                       # the admin's copy too, kept until it is sent;
                     store.send_later(db, admin, message)        # a set-up without one prints it (cron output)
                     return ""
@@ -793,7 +824,7 @@ def tick() -> str:
                 finish(due, queue, state)
                 if existing and Path(existing).is_file():
                     message, people = note_message(due, existing), users.load()
-                    for key in dict.fromkeys(askers):
+                    for key in wanting(list(dict.fromkeys(askers)), existing):
                         if key in people and not users.is_admin(people[key]):
                             store.send_later(db, key, message)
                 return ""
@@ -825,6 +856,42 @@ def tick() -> str:
                 if key in people and not users.is_admin(people[key]):
                     store.send_later(db, key, message)
             return message
+
+
+def digest_turn(person: str, slot: str) -> str:
+    """Write the themes digest due at this slot (poddigest) and queue its messages. A failure is tried again
+    after RETRY_HOURS like an episode's; after the last one the admin is told and its episodes wait for the
+    next Monday. Returns the admin's message, or ""."""
+    import poddigest
+    draft = STATE / "themes-digest.json"
+    draft.unlink(missing_ok=True)
+    done = run_owned([sys.executable, str(HERE / "poddigest.py"), "compose", person, slot, str(draft)], DIGEST_TIMEOUT)
+    if done is not None and done[0] == 0 and draft.is_file():
+        made = json.loads(draft.read_text(encoding="utf-8"))
+        poddigest.finish(person, slot, made)
+        draft.unlink(missing_ok=True)
+        log_line = f"themes digest\t{len(made['episodes'])} episodes, {len(made['messages'])} messages\t{slot}"
+        append_line(STATE / "done.txt", f"{iso(now())}\t{log_line}")
+        return ""
+    output = done[1] if done is not None else ""
+    stopped = results.parse(output).get("STOPPED", "")
+    if not stopped:
+        release_models()                                # it died mid-run: unload what it left on the server
+    reason = stopped or (f"timed out after {DIGEST_TIMEOUT // 60} minutes" if done is None else
+                         (output.strip().splitlines() or ["it failed without a message"])[-1][:300])
+    with store.transaction() as db:
+        entry = poddigest.progress(db, person)
+        if entry.get("slot") != slot:                   # the first failure for this Monday
+            entry = {"done": entry.get("done", ""), "slot": slot, "attempts": 0, "first_failure": iso(now())}
+        if entry["attempts"] < len(RETRY_HOURS):
+            entry["next_try"] = iso(parse_iso(entry["first_failure"]) + timedelta(hours=RETRY_HOURS[entry["attempts"]]))
+            entry["attempts"] += 1
+            poddigest.save_progress(db, person, entry)
+            return ""
+        poddigest.save_progress(db, person, {"done": slot})
+    append_line(STATE / "failed.txt", f"{iso(now())}\tthemes digest\t{reason}")
+    return (f"🔴 The Monday themes digest could not be written ({len(RETRY_HOURS) + 1} tries). {plain_reason(reason)} "
+            f"Its episodes go into next Monday's.")
 
 
 def listing() -> str:
