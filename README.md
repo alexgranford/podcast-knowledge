@@ -46,8 +46,9 @@ Tested on a 24 GB Apple Silicon Mac. Other hardware and models can work; see [Mo
 
 | | |
 | --- | --- |
-| 🏠 **Private by design**<br>Speech recognition and writing run on your own model server. Audio and transcripts stay on your network unless you choose a hosted text model. | 📚 **Knowledge that accumulates**<br>One note per episode, one folder per show, a table of every episode for Obsidian, and a show registry that learns each show's hosts. |
+| 🏠 **Private by design**<br>Speech recognition and writing run on your own model server. Audio and transcripts stay on your network unless you choose a hosted text model for the notes or the weekly digest. | 📚 **Knowledge that accumulates**<br>One note per episode, one folder per show, a table of every episode for Obsidian, and a show registry that learns each show's hosts. |
 | 🔔 **New releases come to you**<br>Follow a show and its new episodes are picked up from Apple and YouTube, made once and sent to you. | 🎯 **The point in a minute**<br>A one-line take, a short summary and the key themes, each point credited to whoever made it. |
+| 🗞️ **The week in one read**<br>On Mondays, what your chosen shows argued, by theme: where they agree, where they differ, with links. Instead of a message per episode, or as well. | 🔕 **As quiet as you like**<br>Mute the message for each episode of a show. Its notes are still made, and failures are still reported. |
 | ✅ **Checked against sources**<br>Claims are checked against Wikipedia, Wikidata, OpenAlex and web search, and only cited evidence gives a verdict. Books, ideas and quotes are linked and matched. | 🌍 **In the episode's language**<br>The note is written in the language spoken, as far as your models support it. An unclear language is asked about rather than guessed. |
 | 👪 **Share with family and friends**<br>People you let in follow shows and queue episodes from their own chat. You keep control of shows and people. | 🛡️ **Runs itself**<br>Long episodes resume and failures are retried. The queue and the messages still to send survive a crash. A health check flags a source gone quiet. |
 
@@ -260,6 +261,8 @@ flowchart TB
     episode -- "waits as" --> queue["Queue entry"]
     episode -- "is worked in" --> job["Job"]
     episode -- "becomes" --> note["Note"]
+    episode -- "is covered by" --> digest["Digest entry"]
+    person -- "is sent" --> digest
 ```
 
 | folder | holds | private |
@@ -280,6 +283,7 @@ flowchart TB
 | queue entry | `app.sqlite3`, table `jobs` | one queued link (the episode's clean link) | `podqueue.py` | until made, failed or removed |
 | request | `app.sqlite3`, table `requests` | one time a person asked for an episode | `podqueue.py` | always; nothing prunes it yet |
 | message | `app.sqlite3`, table `outbox` | one message to one person | `podqueue.py` | always; nothing prunes it yet |
+| digest entry | `app.sqlite3`, table `digested` | one episode covered by one person's themes digest | `poddigest.py` | always; nothing prunes it yet |
 | feed watch | `monitor-state.json` | one watched feed, playlist or channel: the Apple show id, or `youtube:<playlist or channel id>` | `podmonitor.py` | while the show is followed |
 | job | `PODNOTE_CACHE/jobs/<job id>/` | one source copy of an episode: `podcast-<id>` or `youtube-<id>` | `podnote.py`, `podverify.py` | `PODNOTE_KEEP_DAYS` after last use |
 | ASR window | `asr-state.sqlite3` | one transcription window of a job | the transcription layer | with the job |

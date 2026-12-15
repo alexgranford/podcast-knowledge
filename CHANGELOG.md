@@ -4,6 +4,26 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [6.3.0] - 2026-12-15
+
+### Added
+
+- **A weekly themes digest.** On Mondays from 07:00 London time the queue sends one read on what the week's episodes argued, for the shows the admin chose (`podshows.py themes <show>; <show> = on`).
+  - The themes are planned from the notes, then each is written from its own episodes' transcripts. Episodes that answer the same question differently are set against each other.
+  - Links, episode lists and "across n shows" come from the code. A note not yet checked is marked as unverified.
+  - One episode is enough, a week without any sends nothing, and no episode is covered twice. A missed Monday is caught up; a failure is retried, then reported.
+  - `poddigest.py preview` prints one without saving or sending anything.
+- **Quiet shows.** `podshows.py quiet <show>; <show> = on` stops the message for each finished episode, for the admin only. Notes are still made, other people still get theirs, and failures are still reported.
+- **`PODNOTE_DIGEST_MODEL=hermes`** writes the digest with the main model set in Hermes: a plain request without tools or memory. The local model takes over when it fails. Unset, the local model writes it. If Hermes' main model is hosted, the digest's notes and transcripts are sent to it.
+
+### Changed
+
+- A note whose validation pass was given up now says "Not verified" in its verification log, until a later check succeeds.
+
+### Upgrade
+
+- Nothing to do: both settings are off until you turn them on. The store gains one table by itself; an earlier version ignores it.
+
 ## [6.2.0] - 2026-11-23
 
 ### Changed
@@ -69,7 +89,8 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 YouTube as a second source, every episode in its own language, several people on one installation, and crash-safe bookkeeping. See [What's new in 6.0](README.md#whats-new-in-60).
 
-[Unreleased]: https://github.com/alexgranford/podcast-knowledge/compare/v6.2.0...HEAD
+[Unreleased]: https://github.com/alexgranford/podcast-knowledge/compare/v6.3.0...HEAD
+[6.3.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.2.0...v6.3.0
 [6.2.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.1.2...v6.2.0
 [6.1.2]: https://github.com/alexgranford/podcast-knowledge/compare/v6.1.1...v6.1.2
 [6.1.1]: https://github.com/alexgranford/podcast-knowledge/compare/v6.1.0...v6.1.1

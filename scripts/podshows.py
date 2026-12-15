@@ -537,6 +537,34 @@ def follow(show: dict, person: str, wanted: bool = True) -> bool:
     return True
 
 
+# ---- what reaches a person from a show they follow: each episode's message, the weekly themes digest
+
+def is_quiet(show: dict | None, person: str) -> bool:
+    """The person wants no message for this show's finished episodes. Failures are always reported."""
+    return person in ((show or {}).get("quiet") or [])
+
+
+def set_quiet(show: dict, person: str, on: bool) -> None:
+    others = [key for key in show.get("quiet") or [] if key != person]
+    show["quiet"] = others + [person] * on
+
+
+def set_themes(show: dict, person: str, on: bool) -> None:
+    """Put the show in the person's weekly themes digest, from now on (a show already in it keeps its start)."""
+    since = dict(show.get("themes") or {})
+    if on:
+        since.setdefault(person, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    else:
+        since.pop(person, None)
+    show["themes"] = since
+
+
+def show_of_note(note_path: str) -> dict:
+    """The registry entry of the show whose folder holds this note, or {}."""
+    folder = Path(note_path).parent.name
+    return next((show for show in load().values() if folder and show.get("folder") == folder), {})
+
+
 def watch_own_channel(registry: dict, key: str) -> str:
     """A show only on YouTube that came in from one of its videos has no channel to watch yet: link its
     own channel (and its podcast playlist, if it has one), so following it really watches it."""
@@ -644,7 +672,7 @@ def assignment(text: str) -> tuple[str, str]:
 
 
 ADMIN_ONLY = {"hosts", "cohost", "not-host", "refresh", "link", "unlink", "link-wikidata", "language", "priority",
-              "digest"}                         # the digest is the admin's weekly summary: reading it marks it read
+              "quiet", "themes", "digest"}      # the digest is the admin's weekly summary: reading it marks it read
 
 
 class Asker:
@@ -698,7 +726,8 @@ def show_list(text: str, asker: Asker) -> str:
         order = f" [{' > '.join(ranked)}]" if len(ranked) > 1 else ""
         spoken = f" [{show['language']}]" if show.get("language") else ""
         followed = f" [followed by {len(followers_of(show))}]" if followers_of(show) else ""
-        lines.append(f"{show['folder']}{followed}{order}{spoken} — {hosts or 'hosts unknown'}")
+        mine = (" [quiet]" if is_quiet(show, asker.key) else "") + (" [themes]" if asker.key in (show.get("themes") or {}) else "")
+        lines.append(f"{show['folder']}{followed}{mine}{order}{spoken} — {hosts or 'hosts unknown'}")
     return "\n".join(lines)
 
 
@@ -730,7 +759,9 @@ def follow_command(registry: dict, key: str, names: str, asker: Asker, wanted: b
                    f"{show['folder']}: {named} no longer follow{'s' * (len(done) == 1)} it.")
     else:
         rest = [who for who in followers_of(show) if who != asker.key]
-        message = (f"{show['folder']}: you follow it; each new episode's note comes to you here." if wanted else
+        message = (f"{show['folder']}: you follow it; " +
+                   ("it is quiet, so its episodes are made without a message." if is_quiet(show, asker.key) else
+                    "each new episode's note comes to you here.") if wanted else
                    f"{show['folder']}: you no longer follow it" +
                    ("." if not rest else f"; it stays monitored for {len(rest)} other follower(s)."))
     linked = watched or (link_from_wikidata(registry, key) if wanted and (done or not others) else "")
@@ -788,6 +819,33 @@ PER_SHOW = {"follow": lambda r, k, n, a: follow_command(r, k, n, a, True),
             "hosts": hosts_command("regular"), "cohost": hosts_command("co-host"), "not-host": hosts_command("excluded")}
 
 
+def setting_command(registry: dict, command: str, text: str, asker: Asker) -> str:
+    """quiet / themes <show>[; <show> …] = on|off, for the person asking. All the shows are found before
+    any is changed, so a name that does not match changes nothing."""
+    import users
+    target, value = assignment(text)
+    if value.lower() not in ("on", "off"):
+        raise SystemExit(f"say on or off after ' = ', e.g. {command} Quiet Hours; The Daily Courier = on")
+    on = value.lower() == "on"
+    keys = list(dict.fromkeys(find(registry, name.strip()) for name in target.split(";") if name.strip()))
+    if not keys:
+        raise SystemExit("name at least one show")
+    if command == "themes" and on:
+        if not asker.user.get("deliver"):
+            raise SystemExit("there is no chat to send the digest to: set your delivery address first")
+        strange = [registry[key]["folder"] for key in keys if asker.key not in followers_of(registry[key])]
+        if strange:
+            raise SystemExit(f"follow first: {', '.join(strange)}")
+    for key in keys:
+        (set_quiet if command == "quiet" else set_themes)(registry[key], asker.key, on)
+    named = ", ".join(registry[key]["folder"] for key in keys)
+    if command == "quiet":
+        return f"{named}: " + ("no message for each finished episode; failures are still reported." if on else
+                               "each finished episode's message comes to you again.")
+    return f"{named}: " + ("in your Monday themes digest, from episodes made from now on." if on else
+                           "no longer in your Monday themes digest.")
+
+
 def registry_command(command: str, text: str, asker: Asker) -> str:
     """A command that changes the registry; the registry is saved when it returns."""
     with editing() as registry:
@@ -799,6 +857,8 @@ def registry_command(command: str, text: str, asker: Asker) -> str:
             lines = [line for key in sorted(registry) if followers_of(registry[key])
                      for line in [link_from_wikidata(registry, key)] if line]
             return "\n".join(lines) or "No monitored show has a YouTube channel on Wikidata that is not linked yet."
+        if command in ("quiet", "themes"):
+            return setting_command(registry, command, text, asker)
         target, names = assignment(text)
         try:
             key = find(registry, target)
@@ -815,7 +875,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["list", "monitor", "unmonitor", "follow", "unfollow", "mine", "followers", "hosts",
                                             "cohost", "not-host", "refresh", "render", "digest", "link", "unlink",
-                                            "link-wikidata", "language", "priority"])
+                                            "link-wikidata", "language", "priority", "quiet", "themes"])
     parser.add_argument("rest", nargs="*")
     args = parser.parse_args()
     text = " ".join(args.rest)
