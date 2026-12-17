@@ -776,7 +776,7 @@ def tick() -> str:
                         if parse_iso(state.get(url, {}).get("next_try", "1970-01-01T00:00:00Z")) <= now()), None)
         import poddigest
         person, group, slot = poddigest.due(now())
-        if person:                                      # Monday's themes digests go before the next episode
+        if person:                                      # a themes digest goes before the next episode
             return digest_turn(person, group, slot)
         if due is None or verification_due(VERIFY_OVERDUE):   # idle, or a retry long overdue: its turn
             retry_verification()
@@ -861,16 +861,16 @@ def tick() -> str:
 def digest_turn(person: str, group: str, slot: str) -> str:
     """Write the themes digest due at this slot (poddigest) and queue its messages. A failure is tried again
     after RETRY_HOURS like an episode's; after the last one the admin is told and its episodes wait for the
-    next Monday. Returns the admin's message, or ""."""
+    next digest. Returns the admin's message, or ""."""
     import poddigest
     draft = STATE / "themes-digest.json"
     draft.unlink(missing_ok=True)
     done = run_owned([sys.executable, str(HERE / "poddigest.py"), "compose", person, group, slot, str(draft)], DIGEST_TIMEOUT)
     if done is not None and done[0] == 0 and draft.is_file():
         made = json.loads(draft.read_text(encoding="utf-8"))
-        poddigest.finish(person, group, slot, made)
+        poddigest.finish(person, group, slot, made, now())
         draft.unlink(missing_ok=True)
-        log_line = f"themes digest{f' ({group})' if group else ''}\t{len(made['episodes'])} episodes, {len(made['messages'])} messages\t{slot}"
+        log_line = f"themes digest ({group})\t{len(made['episodes'])} episodes, {len(made['messages'])} messages\t{slot}"
         append_line(STATE / "done.txt", f"{iso(now())}\t{log_line}")
         return ""
     output = done[1] if done is not None else ""
@@ -881,7 +881,7 @@ def digest_turn(person: str, group: str, slot: str) -> str:
                          (output.strip().splitlines() or ["it failed without a message"])[-1][:300])
     with store.transaction() as db:
         entry = poddigest.progress(db, person, group)
-        if entry.get("slot") != slot:                   # the first failure for this Monday
+        if entry.get("slot") != slot:                   # the first failure for this slot
             entry = {"done": entry.get("done", ""), "slot": slot, "attempts": 0, "first_failure": iso(now())}
         if entry["attempts"] < len(RETRY_HOURS):
             entry["next_try"] = iso(parse_iso(entry["first_failure"]) + timedelta(hours=RETRY_HOURS[entry["attempts"]]))
@@ -889,9 +889,9 @@ def digest_turn(person: str, group: str, slot: str) -> str:
             poddigest.save_progress(db, person, entry, group)
             return ""
         poddigest.save_progress(db, person, {"done": slot}, group)
-    append_line(STATE / "failed.txt", f"{iso(now())}\tthemes digest\t{reason}")
-    return (f"🔴 The Monday themes digest{f' ({group})' if group else ''} could not be written ({len(RETRY_HOURS) + 1} tries). {plain_reason(reason)} "
-            f"Its episodes go into next Monday's.")
+    append_line(STATE / "failed.txt", f"{iso(now())}\tthemes digest ({group})\t{reason}")
+    return (f"🔴 The {podshows.group_settings(group)['name']} themes digest could not be written ({len(RETRY_HOURS) + 1} tries). {plain_reason(reason)} "
+            f"Its episodes go into the next one.")
 
 
 def listing() -> str:

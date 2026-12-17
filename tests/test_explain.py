@@ -114,7 +114,7 @@ def test_hermes_main_model_sees_neither_the_library_nor_what_is_made_from_it(fol
     monkeypatch.setattr(podnote, "ask", here)
     text, model = poddigest.write([item])
     boxes, why = poddigest.background(text, 1, {"knowledge": "Reference"})
-    made = poddigest.digest_note(text, model, [item], boxes, why, {"name": "Sea"}, poddigest.datetime.now(poddigest.timezone.utc))
+    made = poddigest.digest_note(text, model, [item], boxes, why, {"name": "Sea", **podshows.SCHEDULE}, poddigest.datetime.now(poddigest.timezone.utc))
     assert "> **Why does a gauge need a long record?**" in made and "[[Reference/01/01 - Gauges|Tide gauges]]" in made
     assert main.call_count == 2 and here.call_count == 5 and SECRET in here.call_args_list[1].args[2]
     sent = " ".join(str(call) for call in main.call_args_list)

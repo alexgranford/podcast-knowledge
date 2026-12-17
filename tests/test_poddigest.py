@@ -23,6 +23,7 @@ ROBIN = {"name": "Robin", "role": "member", "identities": ["whatsapp:44000000000
 SLOT = "2026-12-14T07:00:00Z"                          # a Monday, 07:00 in London
 LATER = datetime(2026, 12, 14, 7, 5, tzinfo=timezone.utc)
 SINCE = "2026-12-01T00:00:00Z"
+NEWS = {"name": "News", **podshows.SCHEDULE}
 
 
 def moment(text):
@@ -31,7 +32,7 @@ def moment(text):
 
 def show(folder, followers=("jo",), themes=("jo",), quiet=()):
     return {"title": folder, "folder": folder, "hosts": [], "followers": list(followers), "quiet": list(quiet),
-            "themes": {person: SINCE for person in themes}}
+            "themes": {person: SINCE for person in themes}, **({"group": "news"} if themes else {})}
 
 
 @pytest.fixture
@@ -40,6 +41,7 @@ def library(tmp_path, monkeypatch):
     users.STATE.mkdir(parents=True)
     users.path().write_text(json.dumps({"jo": JO, "robin": ROBIN}))
     save({"101": show("Quiet Hours"), "102": show("The Daily Courier")})
+    group("News")
     clock = [LATER]
     monkeypatch.setattr(podqueue, "now", lambda: clock[0])
     return clock
@@ -102,12 +104,12 @@ def outbox():
     ("2026-10-26T06:30:00Z", "2026-10-19T06:00:00Z"), ("2026-10-26T07:00:00Z", "2026-10-26T07:00:00Z"),   # clocks back 25 Oct
     ("2027-03-29T05:59:00Z", "2027-03-22T07:00:00Z"), ("2027-03-29T06:00:00Z", "2027-03-29T06:00:00Z")])  # clocks on 28 Mar
 def test_the_slot_is_monday_seven_in_london_whatever_the_clocks_do(at, slot):
-    assert poddigest.stamp(poddigest.latest_slot(moment(at))) == slot
+    assert poddigest.stamp(poddigest.latest_slot(moment(at), podshows.group_settings("news"))) == slot
 
 
 def test_due_only_for_someone_with_followed_shows_and_once(library):
-    assert poddigest.due(LATER) == ("jo", "", SLOT)
-    poddigest.finish("jo", "", SLOT, {"episodes": [], "messages": []})
+    assert poddigest.due(LATER) == ("jo", "news", SLOT)
+    poddigest.finish("jo", "news", SLOT, {"episodes": [], "messages": []}, LATER)
     assert poddigest.due(LATER) == ("", "", "")
     save({"101": show("Quiet Hours", followers=())})                             # unfollowed: no digest from it
     assert poddigest.due(moment("2026-12-21T08:00:00Z")) == ("", "", "")
@@ -196,15 +198,15 @@ def episodes(*shows):
 
 def test_links_come_from_the_code_and_shared_themes_are_counted():
     text, = poddigest.render("Opening.\n\n### **Both** shows\nFirst point [E1]. Second point. [E1, E2]\n\n### One show\nOnly here (E2).",
-                             episodes("A Show", "B Show"), moment(SLOT))
-    assert text.startswith("📚 **Podcast themes: week to 14 December 2026**\n\nOpening.")
+                             episodes("A Show", "B Show"), NEWS, moment(SLOT))
+    assert text.startswith("📚 **News podcasts: week to 14 December 2026**\n\nOpening.")
     assert "**Both shows**\n_Across 2 shows_\nFirst point ([A Show](https://example.com/1)). " \
            "Second point ([A Show](https://example.com/1); [B Show](https://example.com/2))." in text
     assert "**One show**\nOnly here ([B Show](https://example.com/2))." in text and "E1" not in text
 
 
 def test_the_same_source_is_linked_once_per_theme():
-    text, = poddigest.render("### T\nOne. [E1]\n\nTwo. [E1]\n\nThree. [E2]\n\nFour. [E1]", episodes("A Show", "B Show"), moment(SLOT))
+    text, = poddigest.render("### T\nOne. [E1]\n\nTwo. [E1]\n\nThree. [E2]\n\nFour. [E1]", episodes("A Show", "B Show"), NEWS, moment(SLOT))
     assert "One.\n\nTwo ([A Show](https://example.com/1)).\n\nThree ([B Show](https://example.com/2)).\n\nFour ([A Show]" in text
 
 
@@ -256,7 +258,7 @@ def test_too_long_transcripts_are_left_out(monkeypatch):
 def test_hermes_main_model_writes_only_when_asked_and_the_local_one_takes_over(monkeypatch, capsys):
     given = episodes("A Show")
     main = mock.Mock(side_effect=["### One\nBrief. [E1]", "SUMMARY: Line.\nTEXT:\nPoint."], model="main-model")
-    here = mock.Mock(side_effect=lambda prompt, most: "### One\nBrief. [E1]" if "Plan a weekly" in prompt else "Local.")
+    here = mock.Mock(side_effect=lambda prompt, most: "### One\nBrief. [E1]" if "Plan a briefing" in prompt else "Local.")
     local = mock.MagicMock()
     local.return_value.__enter__.return_value = here
     monkeypatch.setattr(poddigest, "local_model", local)
@@ -275,24 +277,24 @@ def test_hermes_main_model_writes_only_when_asked_and_the_local_one_takes_over(m
 
 
 def test_two_episodes_of_one_show_are_not_two_shows():
-    text, = poddigest.render("### T\nPoint. [E1, E2]", episodes("A Show", "A Show"), moment(SLOT))
+    text, = poddigest.render("### T\nPoint. [E1, E2]", episodes("A Show", "A Show"), NEWS, moment(SLOT))
     assert "Across" not in text and "[A Show, 8 Dec](https://example.com/2)" in text
 
 
 def test_an_episode_left_out_is_named_as_such():
-    text, = poddigest.render("### T\nPoint. [E1]", episodes("A Show", "B Show"), moment(SLOT))
+    text, = poddigest.render("### T\nPoint. [E1]", episodes("A Show", "B Show"), NEWS, moment(SLOT))
     assert "B Show: [Episode 2](https://example.com/2), 8 Dec (not discussed above)" in text
 
 
 @pytest.mark.parametrize("bad", ["Just prose.", "### T\nNo episode named.", "### T\nPoint [E9].", ""])
 def test_an_answer_that_cannot_be_traced_is_refused(bad):
     with pytest.raises(poddigest.DigestError):
-        poddigest.render(bad, episodes("A Show"), moment(SLOT))
+        poddigest.render(bad, episodes("A Show"), NEWS, moment(SLOT))
 
 
 def test_a_long_digest_is_split_between_themes_and_numbered():
     body = "\n\n".join(f"### Theme {n}\n" + "Words and 📚 more. " * 60 + "[E1]" for n in range(6))
-    parts = poddigest.render(body, episodes("A Show"), moment(SLOT))
+    parts = poddigest.render(body, episodes("A Show"), NEWS, moment(SLOT))
     assert len(parts) > 1 and all(poddigest.size(part) <= poddigest.PART for part in parts)
     assert all(f"({n}/{len(parts)})\n\n**" in part for n, part in enumerate(parts, 1))
 
@@ -316,7 +318,7 @@ def test_failures_are_retried_then_told_and_the_episodes_wait(library):
         assert turn(failure=broken)[1].called is False                           # not before its time
         library[0] = LATER + podqueue.timedelta(hours=wait)
     said, _ = turn(failure=broken)
-    assert said.startswith("🔴 The Monday themes digest") and outbox() == [] and poddigest.due(library[0]) == ("", "", "")
+    assert said.startswith("🔴 The News themes digest") and outbox() == [] and poddigest.due(library[0]) == ("", "", "")
     library[0] = moment("2026-12-21T07:05:00Z")
     assert [item["episode"] for item in turn(answer(1))[1].call_args.args[0]] == ["podcast-1"]
     assert len(outbox()) == 1
@@ -326,10 +328,10 @@ def test_a_crash_before_the_commit_sends_nothing_and_after_it_never_twice(librar
     note(1)
     with mock.patch.object(store, "send_later", side_effect=OSError("disk")), pytest.raises(OSError):
         turn(answer(1))
-    assert outbox() == [] and poddigest.due(LATER) == ("jo", "", SLOT)
+    assert outbox() == [] and poddigest.due(LATER) == ("jo", "news", SLOT)
     turn(answer(1))
     made = {"episodes": ["podcast-1"], "messages": ["again"]}
-    poddigest.finish("jo", "", SLOT, made)                                            # a second writer for the same Monday
+    poddigest.finish("jo", "news", SLOT, made, LATER)                                            # a second writer for the same Monday
     assert len(outbox()) == 1
 
 
@@ -339,7 +341,7 @@ def test_preview_saves_and_queues_nothing(library, capsys):
         text = poddigest.preview("2026-12-14", 7, "Quiet Hours")
         assert "## Theme 1" in text and digest_notes() == []
         poddigest.preview("2026-12-14", 7, "Quiet Hours", save=True)
-    assert [path.name for path in digest_notes()] == ["2026-12-14 - Podcast digest (sample).md"] and outbox() == [] and poddigest.due(LATER) == ("jo", "", SLOT)
+    assert [path.name for path in digest_notes()] == ["2026-12-14 - Selected digest (sample).md"] and outbox() == [] and poddigest.due(LATER) == ("jo", "news", SLOT)
 
 
 # ---- quiet
@@ -356,7 +358,7 @@ def tick(output, verdict="verified: 0 fixes, 0 claims checked"):
 @pytest.fixture
 def quiet(library):
     library[0] = moment("2026-12-09T12:00:00Z")                                   # no digest due: done below
-    poddigest.finish("jo", "", "2026-12-07T07:00:00Z", {"episodes": [], "messages": []})
+    poddigest.finish("jo", "news", "2026-12-07T07:00:00Z", {"episodes": [], "messages": []}, LATER)
     save({"101": show("Quiet Hours", followers=("jo", "robin"), quiet=("jo",))})
     return library
 
@@ -498,8 +500,8 @@ def test_each_group_has_its_own_digest_note_and_progress(library):
         turn(answer(1))
     assert poddigest.due(LATER) == ("", "", "")
     first, second = (text for _, text in outbox())
-    assert "Podcast themes: week to" in first and "Trade podcasts: week to 14 December 2026" in second
-    assert "/_Digests/2026-12-14 - Podcast digest" in first and "Work/Digests/2026-12-14 - Trade digest" in second
+    assert "News podcasts: week to" in first and "Trade podcasts: week to 14 December 2026" in second
+    assert "/_Digests/2026-12-14 - News digest" in first and "Work/Digests/2026-12-14 - Trade digest" in second
     text = (podshows.ROOT / "Work/Digests/2026-12-14 - Trade digest.md").read_text()
     assert "tags: [ai]" in text and 'digest: "Trade"' in text and "Episode 2" in text and "Episode 1" not in text
     assert podnote.validate(text, episode=False) == []
@@ -527,12 +529,12 @@ def test_made_again_it_replaces_its_own_note_and_never_another(library):
     note(1)
     folder = podshows.shows_root() / "_Digests"
     folder.mkdir(parents=True)
-    (folder / "2026-12-14 - Podcast digest.md").write_text("My own notes.")
+    (folder / "2026-12-14 - News digest.md").write_text("My own notes.")
     with mock.patch.object(store, "send_later", side_effect=OSError("disk")), pytest.raises(OSError):
         turn(answer(1))
     turn(answer(1))
-    assert [path.name for path in digest_notes()] == ["2026-12-14 - Podcast digest 2.md", "2026-12-14 - Podcast digest.md"]
-    assert (folder / "2026-12-14 - Podcast digest.md").read_text() == "My own notes."
+    assert [path.name for path in digest_notes()] == ["2026-12-14 - News digest 2.md", "2026-12-14 - News digest.md"]
+    assert (folder / "2026-12-14 - News digest.md").read_text() == "My own notes."
 
 
 def test_a_note_that_cannot_be_saved_puts_the_whole_digest_in_the_chat(library):
@@ -553,13 +555,177 @@ def test_the_link_names_the_note_only_after_the_hash(monkeypatch):
     assert link == "https://example.com/open/#vault=My%20vault&file=Work%20%26%20Co%2F2026-12-14%20-%20Trade%20%28new%29%20digest"
 
 
+# ---- each group's own schedule
+
+WEEKDAYS = {"days": ["mon", "tue", "wed", "thu", "fri"], "skip": ["sat", "sun"]}
+
+
+def weekday_news(**more):
+    group("News", **WEEKDAYS, **more)
+
+
+@pytest.mark.parametrize("at, slot", [
+    ("2026-12-17T07:00:00Z", "2026-12-17T07:00:00Z"), ("2026-12-17T06:59:59Z", "2026-12-16T07:00:00Z"),
+    ("2026-12-18T23:59:59Z", "2026-12-18T07:00:00Z"),                             # Friday, to its end
+    ("2026-12-19T00:00:00Z", None), ("2026-12-20T12:00:00Z", None),               # Saturday, Sunday
+    ("2026-12-21T06:59:59Z", None), ("2026-12-21T07:00:00Z", "2026-12-21T07:00:00Z"),   # not Friday's, early on Monday
+    ("2026-10-23T06:00:00Z", "2026-10-23T06:00:00Z"), ("2026-10-26T06:30:00Z", None), ("2026-10-26T07:00:00Z", "2026-10-26T07:00:00Z"),
+    ("2027-06-18T22:59:00Z", "2027-06-18T06:00:00Z"), ("2027-06-18T23:00:00Z", None)])   # Saturday begins in London, not in UTC
+def test_a_weekday_digest_has_no_slot_from_saturday_to_monday_seven(at, slot):
+    found = poddigest.latest_slot(moment(at), {**NEWS, **WEEKDAYS})
+    assert (found and poddigest.stamp(found)) == slot
+
+
+def test_a_missed_friday_and_the_weekends_notes_go_into_mondays_digest(library):
+    weekday_news()
+    poddigest.finish("jo", "news", "2026-12-17T07:00:00Z", {"episodes": [], "messages": []}, LATER)
+    note(1, created="2026-12-17T12:00:00"), note(2, created="2026-12-19T12:00:00"), note(3, created="2026-12-21T08:00:00")
+    for closed in ("2026-12-19T00:00:00Z", "2026-12-20T18:00:00Z", "2026-12-21T06:55:00Z"):
+        assert poddigest.due(moment(closed)) == ("", "", "")
+    library[0] = moment("2026-12-21T07:00:00Z")
+    _, model = turn(answer(1, 2))
+    assert [item["episode"] for item in model.call_args.args[0]] == ["podcast-1", "podcast-2"]
+    assert outbox()[0][1].startswith("📚 **News podcasts: Monday 21 December 2026**") and poddigest.due(library[0]) == ("", "", "")
+
+
+def test_a_failed_friday_is_not_tried_again_at_the_weekend(library):
+    weekday_news()
+    note(1, created="2026-12-17T12:00:00")
+    library[0] = moment("2026-12-18T20:00:00Z")
+    for hours in (0, 1, 3):
+        library[0] = moment("2026-12-18T20:00:00Z") + podqueue.timedelta(hours=hours)
+        turn(failure=poddigest.DigestError("no"))                                 # the next try falls on Saturday
+    for hours in range(0, 55):                                                    # Saturday 00:00 to Monday 06:00
+        library[0] = moment("2026-12-19T00:00:00Z") + podqueue.timedelta(hours=hours)
+        assert turn(answer(1))[1].called is False
+    library[0] = moment("2026-12-21T07:00:00Z")
+    assert turn(answer(1))[1].called and len(outbox()) == 1
+
+
+def test_a_digest_finished_after_midnight_goes_out_on_monday(library):
+    weekday_news()
+    made = {"episodes": ["podcast-1"], "messages": ["Friday's"]}
+    poddigest.finish("jo", "news", "2026-12-18T07:00:00Z", made, moment("2026-12-19T00:10:00Z"))
+    with store.transaction() as db:
+        assert [row["next_try"] for row in db.execute("SELECT next_try FROM outbox")] == ["2026-12-21T07:00:00Z"]
+    sent = []
+    with mock.patch.object(podqueue.notify, "deliver", lambda person, text: sent.append(text) or "sent"):
+        library[0] = moment("2026-12-20T12:00:00Z")
+        assert podqueue.deliver() == 0
+        library[0] = moment("2026-12-21T07:00:00Z")
+        assert podqueue.deliver() == 1 and sent == ["Friday's"]
+
+
+def test_a_weekly_digest_is_still_written_late_even_on_saturday(library):
+    note(1)
+    library[0] = moment("2026-12-19T12:00:00Z")
+    turn(answer(1))
+    assert outbox()[0][1].startswith("📚 **News podcasts: week to 14 December 2026**")
+
+
+def test_two_groups_keep_their_own_days(library):
+    weekday_news()
+    group("Trade")
+    save({"101": show("Quiet Hours"), "102": {**show("The Daily Courier"), "group": "trade"}})
+    nothing = {"episodes": [], "messages": []}
+    for name in ("news", "trade"):
+        assert poddigest.due(LATER) == ("jo", name, SLOT)
+        poddigest.finish("jo", name, SLOT, nothing, LATER)
+    tuesday = moment("2026-12-15T07:00:00Z")
+    assert poddigest.due(tuesday) == ("jo", "news", "2026-12-15T07:00:00Z")
+    poddigest.finish("jo", "news", "2026-12-15T07:00:00Z", nothing, tuesday)
+    assert poddigest.due(tuesday) == ("", "", "")
+
+
+def test_an_earlier_time_the_same_day_does_not_make_a_second_digest(library):
+    poddigest.finish("jo", "news", SLOT, {"episodes": [], "messages": []}, LATER)
+    group("News", time="06:00")
+    assert poddigest.due(LATER) == ("", "", "")
+
+
+@pytest.mark.parametrize("text, days", [
+    ("mon-fri", ["mon", "tue", "wed", "thu", "fri"]), ("fri, mon,Wednesday", ["mon", "wed", "fri"]), ("sat,sun", ["sat", "sun"]),
+    ("Monday-Wed, tue", ["mon", "tue", "wed"]), ("", [])])
+def test_days_are_saved_as_a_list_however_they_are_given(text, days):
+    assert podshows.weekdays(text) == days
+
+
+@pytest.mark.parametrize("wrong", ["moon", "fri-mon", "mon-tue-wed", "weekdays", "mon-", "monda"])
+def test_what_is_not_days_is_refused(wrong):
+    with pytest.raises(SystemExit, match="not days"):
+        podshows.weekdays(wrong)
+
+
+def test_a_schedule_is_checked_saved_as_given_and_cleared(library):
+    said = podshows.change_group("News", None, {"days": "mon-fri", "skip": "sat,sun", "time": "6:30"})
+    assert "Mon, Tue, Wed, Thu, Fri from 06:30, never on Sat, Sun" in said
+    assert podshows.groups()["news"] == {"name": "News", **WEEKDAYS, "time": "06:30"}
+    for wrong in ({"skip": "fri"}, {"time": "25:00"}, {"time": "noon"}, {"days": "sat"}):
+        with pytest.raises(SystemExit):
+            podshows.change_group("News", None, wrong)
+    with pytest.raises(SystemExit, match="Mon cannot be both"):
+        podshows.change_group("Trade", "Quiet Hours", {"skip": "mon"})            # against the default day too
+    assert list(podshows.groups()) == ["news"] and podshows.load()["101"]["group"] == "news"
+    podshows.change_group("News", None, {"days": "", "skip": "", "time": ""})
+    assert podshows.groups()["news"] == {"name": "News"} and podshows.group_settings("news") == NEWS
+
+
+def test_a_show_put_in_a_digest_without_a_group_gets_its_own(library, capsys):
+    save({"101": show("Quiet Hours", themes=()), "102": show("The Daily Courier")})
+    command("themes", "Quiet Hours; Daily Courier = on")
+    assert podshows.load()["101"]["group"] == "quiet hours" and podshows.load()["102"]["group"] == "news"
+    assert podshows.groups()["quiet hours"] == {"name": "Quiet Hours"}
+    assert "Quiet Hours: Mon from 07:00" in capsys.readouterr().out
+    command("themes", "Quiet Hours = off")
+    assert podshows.load()["101"]["group"] == "quiet hours"                       # its settings wait for it
+
+
+def test_a_show_left_without_a_group_is_in_no_digest_and_status_says_so(library):
+    alone = show("Quiet Hours")
+    del alone["group"]
+    save({"101": alone})
+    assert poddigest.due(LATER) == ("", "", "") and "in no digest until in a group" in poddigest.status()
+
+
+def test_a_group_names_its_shows_that_are_not_switched_on(library):
+    save({"101": show("Quiet Hours", themes=()), "102": show("The Daily Courier")})
+    assert "themes <show> = on): Quiet Hours" in podshows.change_group("News", "Quiet Hours", {})
+
+
+def test_a_show_never_joins_a_group_that_only_shares_its_name(library):
+    group("Quiet Hours")
+    save({"101": show("Quiet Hours", themes=())})
+    with pytest.raises(SystemExit, match="already a group"):
+        command("themes", "Quiet Hours = on")
+    assert podshows.load()["101"]["themes"] == {}
+
+
+def test_status_gives_the_schedule_and_only_a_try_that_will_happen(library):
+    weekday_news()
+    note(1, created="2026-12-17T12:00:00")
+    library[0] = moment("2026-12-18T20:00:00Z")
+    turn(failure=poddigest.DigestError("no"))
+    said = poddigest.status()
+    assert "never on Sat, Sun" in said and "again at 2026-12-18T21:00:00Z" in said
+    library[0] = moment("2026-12-18T22:00:00Z")
+    turn(failure=poddigest.DigestError("no")), turn(failure=poddigest.DigestError("no"))
+    library[0] = moment("2026-12-18T23:30:00Z")
+    turn(failure=poddigest.DigestError("no"))
+    assert "again at" not in poddigest.status()
+
+
+def test_preview_needs_shows_or_a_group(library):
+    with pytest.raises(LookupError, match="name a group"):
+        poddigest.preview("2026-12-14", 7, "")
+
+
 def test_a_group_is_checked_before_it_is_saved(library):
     (podshows.ROOT / "Reference").mkdir(parents=True)
     said = podshows.change_group("Trade", "Quiet Hours", {"knowledge": "Reference", "tags": "ai, history", "folder": None, "reader": None})
     assert "Quiet Hours" in said and podshows.load()["101"]["group"] == "trade"
     podshows.change_group("trade", None, {"reader": "Someone new to it."})
-    assert podshows.group_settings("TRADE") == {"name": "Trade", "knowledge": "Reference", "tags": ["ai", "history"], "reader": "Someone new to it."}
+    assert podshows.group_settings("TRADE") == {"name": "Trade", **podshows.SCHEDULE, "knowledge": "Reference", "tags": ["ai", "history"], "reader": "Someone new to it."}
     for wrong in ({"folder": "../elsewhere"}, {"knowledge": "No such folder"}, {"folder": "/etc"}):
         with pytest.raises(SystemExit):
             podshows.change_group("Other", None, wrong)
-    assert list(podshows.groups()) == ["trade"]
+    assert list(podshows.groups()) == ["news", "trade"]

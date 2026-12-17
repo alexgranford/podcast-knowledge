@@ -6,7 +6,7 @@ one finishes an episode and queues its messages, so a crash can never leave them
               attempts, language, language_source, peek, force, next_try, first_failure, resumes, last_reason)
     requests  a person asking for an episode (when, person, link, joined: it was queued or made already)
     outbox    a message for one person: pending, sending, sent, skipped or failed; attempts, next_try, error
-    digested  an episode covered by a person's weekly themes digest, and by which Monday's
+    digested  an episode covered by a person's themes digest, and by which one (its slot)
     meta      key/value: when the files of before were imported; where each person's digest got to
 
 `transaction()` takes the write lock (BEGIN IMMEDIATE) and is re-entrant within a process, so a helper
@@ -126,8 +126,9 @@ def requests(db) -> list[tuple[str, str, str, bool]]:
 
 # ---- outbox
 
-def send_later(db, person: str, text: str) -> None:
-    db.execute("INSERT INTO outbox (created, person, text, next_try) VALUES (?, ?, ?, ?)", (utc_now(), person, text, utc_now()))
+def send_later(db, person: str, text: str, after: str = "") -> None:
+    """Queue a message; after: the moment (UTC) it is first tried, when that is not now."""
+    db.execute("INSERT INTO outbox (created, person, text, next_try) VALUES (?, ?, ?, ?)", (utc_now(), person, text, after or utc_now()))
 
 
 def meta(db, key: str, value: str | None = None) -> str:
