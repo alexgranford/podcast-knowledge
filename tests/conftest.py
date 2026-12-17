@@ -62,5 +62,6 @@ def private_registry(tmp_path, monkeypatch):
         for name in ("ROOT", "STATE", "CACHE"):
             if hasattr(module, name):
                 assert str(getattr(module, name)).startswith(str(tmp_path)), f"{module.__name__}.{name} is not the test's"
-    for name in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_USER_ID", "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_USER_NAME"):
+    for name in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_USER_ID", "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_USER_NAME",
+                 "PODNOTE_DIGEST_MODEL", "PODNOTE_OPEN_URL", "PODNOTE_VAULT"):     # a test sets those it needs
         monkeypatch.delenv(name, raising=False)
