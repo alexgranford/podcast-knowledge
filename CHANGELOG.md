@@ -4,6 +4,26 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [6.5.0] - 2026-12-17
+
+### Added
+
+- **Each digest group has its own schedule.** `poddigest.py group <name> --days mon-fri --time 07:00 --skip sat,sun`: the days it is due, the time (London), and days on which it is never written, tried again or sent by the queue, even late. Unset, a group is due on Mondays at 07:00 and skips no day, as before.
+  - A late digest is still written until the next one is due. A day to skip ends that, and its episodes go into the next digest.
+  - A digest finished after midnight on a day to skip goes out on the first day that is not. Sending is unchanged: a message already handed over on an open day is tried again as before, whatever the day.
+- `poddigest.py group` says which of its shows are not switched on for the digest yet, and `status` gives each group's schedule.
+
+### Changed
+
+- **Every digest belongs to a group.** A show put in a digest without a group gets one of its own, named after it. There is no general digest any more.
+- A digest with more than one day a week is headed by its day ("Thursday 17 December 2026") instead of "week to".
+- `poddigest.py preview` needs `--group` or `--shows`.
+
+### Upgrade
+
+- Digest groups carry on as they were.
+- Shows in the general digest (those without a group) are in none until they have a group. `poddigest.py status` names them. Give them one together with `poddigest.py group <name> --shows "<show>; <show>"`, or each its own with `podshows.py themes <show> = on`.
+
 ## [6.4.0] - 2026-12-15
 
 ### Added
@@ -109,7 +129,8 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 YouTube as a second source, every episode in its own language, several people on one installation, and crash-safe bookkeeping. See [What's new in 6.0](README.md#whats-new-in-60).
 
-[Unreleased]: https://github.com/alexgranford/podcast-knowledge/compare/v6.4.0...HEAD
+[Unreleased]: https://github.com/alexgranford/podcast-knowledge/compare/v6.5.0...HEAD
+[6.5.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.4.0...v6.5.0
 [6.4.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.3.0...v6.4.0
 [6.3.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.2.0...v6.3.0
 [6.2.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.1.2...v6.2.0

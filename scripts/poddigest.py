@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""poddigest — the weekly themes digests: what the week's episodes argued, organised by theme, from the
-notes already made. Each is a note in the notes folder; the chat gets its headlines and a link to it.
+"""poddigest — the themes digests: what the latest episodes argued, organised by theme, from the notes
+already made. Each is a note in the notes folder; the chat gets its headlines and a link to it.
 
-    poddigest.py preview [--until 2026-12-14] [--days 7] [--shows <show>; <show> | --group <name>] [--save]
+    poddigest.py preview [--until 2026-12-14] [--days 7] (--shows <show>; <show> | --group <name>) [--save]
                                                     (admin) write one and print it; nothing is sent, and nothing
                                                     saved unless --save (a note marked as a sample)
-    poddigest.py group <name> [--shows …] [--folder …] [--knowledge …] [--reader …] [--tags …]
+    poddigest.py group <name> [--shows …] [--days mon-fri] [--time 07:00] [--skip sat,sun] [--folder …] [--knowledge …] [--reader …] [--tags …]
                                                     (admin) make or change a group of shows with its own digest
     poddigest.py status                             (admin) whose digest covers which shows, and where it got to
     poddigest.py compose <person> <group> <slot> <file>    the queue's own call: write the digest due at that slot
 
-A person's shows are set with `podshows.py themes <show> = on`. Shows in the same group (podshows.groups) share
-a digest; those in none share one. The queue (podqueue.tick) looks for a due digest before it starts an
-episode: from Monday 07:00 London time it covers every note made before then, since the show was added, that
-no earlier digest covered. So a missed Monday is caught up by one digest, and no episode is in two. The note is
+A person's shows are set with `podshows.py themes <show> = on`. Every digest is one group's
+(podshows.groups), due on the group's days at its time, London time; a show without a group gets its own. The
+queue (podqueue.tick) looks for a due digest before it starts an episode: it covers every note made before its
+time, since the show was added, that no earlier digest covered. So a late digest is still written, a missed one
+is caught up by the next, and no episode is in two. On a day the group skips nothing is written or tried again,
+and a digest finished on one goes out after it; sending itself knows nothing of this. The note is
 saved first; the message goes through the queue's outbox, in the transaction that records the episodes as
-covered. A week without notes makes nothing. When the note cannot be saved, the chat gets the whole digest.
+covered. No new notes, no digest. When the note cannot be saved, the chat gets the whole digest.
 
 The model first plans the themes from the notes, then writes each one from its episodes' transcripts, and
 names its episodes as [E1]; the code turns those into links, says how many shows a theme draws on, and
@@ -52,7 +54,6 @@ from files import atomic_json, atomic_write  # noqa: E402
 
 CACHE = Path(os.environ.get("PODNOTE_CACHE", "/var/tmp/podnote"))
 ZONE = ZoneInfo("Europe/London")
-START = time(7, 0)                     # Monday, local: the cut-off for notes, and when the digest is first due
 TRANSCRIPTS = 45_000                   # words of transcript one theme is written from at most; beyond it, the notes alone
 HERMES_SECONDS = 600                   # for all of a digest's calls to Hermes' main model, before the local one takes over
 MOST = 15                              # episodes in one digest; the rest wait for the next one
@@ -65,51 +66,69 @@ class DigestError(Exception):
 
 # ---------------------------------------------------------------- when
 
-def latest_slot(moment: datetime) -> datetime:
-    """The last Monday 07:00 London time at or before this moment, in UTC. Each is worked out from the
-    local calendar, so a clock change does not move it."""
-    local = moment.astimezone(ZONE)
-    monday = local.date() - timedelta(days=local.weekday())
-    slot = datetime.combine(monday, START, ZONE)
-    if slot > local:
-        slot = datetime.combine(monday - timedelta(days=7), START, ZONE)
-    return slot.astimezone(timezone.utc)
+def at_time(group: dict, date) -> datetime:
+    """The group's time on this date, in UTC. Worked out from the London calendar, so a clock change does not move it."""
+    return datetime.combine(date, time.fromisoformat(group["time"]), ZONE).astimezone(timezone.utc)
+
+
+def skipped(group: dict, date) -> bool:
+    return podshows.WEEK[date.weekday()] in group["skip"]
+
+
+def latest_slot(moment: datetime, group: dict) -> datetime | None:
+    """The group's last digest time at or before this moment, in UTC. A late digest may still be written until the
+    next one is due; a day to skip ends that too: None, and its episodes go into the next one."""
+    date = moment.astimezone(ZONE).date()
+    while not skipped(group, date):
+        if podshows.WEEK[date.weekday()] in group["days"] and at_time(group, date) <= moment:
+            return at_time(group, date)
+        date -= timedelta(days=1)
+    return None
+
+
+def first_send(moment: datetime, group: dict) -> datetime:
+    """When a digest finished at this moment goes out: now, or at its time on the first day that is not skipped."""
+    date = moment.astimezone(ZONE).date()
+    if not skipped(group, date):
+        return moment
+    while skipped(group, date):
+        date += timedelta(days=1)
+    return at_time(group, date)
 
 
 def stamp(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def progress_key(person: str, group: str) -> str:
-    return f"themes:{person}" + (f":{group}" if group else "")
-
-
-def progress(db, person: str, group: str = "") -> dict:
+def progress(db, person: str, group: str) -> dict:
     """Where a person's digest of a group got to: done (the last slot finished), and for a slot being retried slot,
     attempts, first_failure and next_try."""
-    return json.loads(store.meta(db, progress_key(person, group)) or "{}")
+    return json.loads(store.meta(db, f"themes:{person}:{group}") or "{}")
 
 
-def save_progress(db, person: str, entry: dict, group: str = "") -> None:
-    store.meta(db, progress_key(person, group), json.dumps(entry, sort_keys=True))
+def save_progress(db, person: str, entry: dict, group: str) -> None:
+    store.meta(db, f"themes:{person}:{group}", json.dumps(entry, sort_keys=True))
 
 
-def shows_for(person: str, group: str | None = None) -> dict[str, dict]:
-    """The shows in a person's digests (of one group): those they put there and still follow."""
-    return {key: show for key, show in podshows.load().items()
-            if person in (show.get("themes") or {}) and person in podshows.followers_of(show)
-            and group in (None, show.get("group") or "")}
+def digests_for(person: str) -> dict[str, dict[str, dict]]:
+    """{group: {key: show}} of a person's digests: the shows they put there and still follow. A show without a
+    group ("") is in none: one put there before every digest had a group (status says so)."""
+    found = {}
+    for key, show in podshows.load().items():
+        if person in (show.get("themes") or {}) and person in podshows.followers_of(show):
+            found.setdefault(show.get("group") or "", {})[key] = show
+    return dict(sorted(found.items()))
 
 
 def due(moment: datetime) -> tuple[str, str, str]:
     """(person, group, slot) of a digest to write now, or three empty strings."""
-    slot = stamp(latest_slot(moment))
     for person, user in users.load().items():
         if user.get("role") == "blocked" or not user.get("deliver"):
             continue
-        shows = shows_for(person)
-        for group in sorted({show.get("group") or "" for show in shows.values()}):
-            if not any(show["themes"][person] < slot for show in shows.values() if (show.get("group") or "") == group):
+        for group, shows in digests_for(person).items():
+            last = latest_slot(moment, podshows.group_settings(group)) if group else None
+            slot = stamp(last) if last else ""
+            if not any(show["themes"][person] < slot for show in shows.values()):
                 continue
             with store.transaction() as db:
                 entry = progress(db, person, group)
@@ -186,7 +205,7 @@ PLAN = """{notes}
 
 END OF THE MATERIAL.
 
-Above are notes on {count} podcast episode(s), each with an id such as E1. Plan a weekly briefing for a busy expert who will not hear them.
+Above are notes on {count} podcast episode(s), each with an id such as E1. Plan a briefing for a busy expert who will not hear them.
 
 Choose {themes} themes. Write each as:
 ### <a title that makes a specific claim a reader could disagree with>
@@ -206,7 +225,7 @@ END OF THE MATERIAL.
 
 {sources}
 
-You are writing one section of a weekly briefing for a busy expert who will not hear these episodes. The whole briefing has these sections:
+You are writing one section of a briefing for a busy expert who will not hear these episodes. The whole briefing has these sections:
 {outline}
 
 Write the section "{title}". What it is about: {brief}
@@ -459,7 +478,7 @@ def linked(text: str, link) -> str:
     return re.sub(r"\n\s*\n+", "\n\n", text).strip()
 
 
-def render(answer: str, episodes: list[dict], until: datetime, held: int = 0) -> list[str]:
+def render(answer: str, episodes: list[dict], group: dict, until: datetime, held: int = 0) -> list[str]:
     """The digest as chat messages: the opening, each theme with links to its episodes, the episode list."""
     opening, themes = read_answer(answer, len(episodes))
     names = [item["show"] for item in episodes]
@@ -485,8 +504,7 @@ def render(answer: str, episodes: list[dict], until: datetime, held: int = 0) ->
                       + (f" ({', '.join(remarks)})" if remarks else ""))
     more = [f"{held} more episode{'s are' if held > 1 else ' is'} held for the next digest."] if held else []
     blocks.append("\n".join(["**Episodes**", *listed, *more]))
-    local = until.astimezone(ZONE)
-    return split(f"📚 **Podcast themes: week to {local.day} {local:%B %Y}**", blocks)
+    return split(f"📚 **{heading(group, until)}**", blocks)
 
 
 def size(text: str) -> int:
@@ -511,13 +529,10 @@ def split(heading: str, blocks: list[str]) -> list[str]:
 
 # ---------------------------------------------------------------- the note
 
-def named(group: dict) -> str:
-    return f"{group['name']} podcasts" if group.get("name") else "Podcast themes"
-
-
-def week(until: datetime) -> str:
+def heading(group: dict, until: datetime) -> str:
+    """What a digest is called: by its week when there is one a week, else by its day."""
     local = until.astimezone(ZONE)
-    return f"week to {local.day} {local:%B %Y}"
+    return f"{group['name']} podcasts: {'week to' if len(group['days']) == 1 else f'{local:%A}'} {local.day} {local:%B %Y}"
 
 
 def wikilink(path: Path, label: str) -> str:
@@ -543,9 +558,9 @@ def digest_note(answer: str, model: str, episodes: list[dict], boxes: list[dict 
     now = notes.utc_now()
     lines = ["---", "origin: agent", f"model: {model}", f'created: "{created or now}"', f'updated: "{now}"',
              *([f"tags: [{', '.join(group['tags'])}]"] if group.get("tags") else []),
-             f"digest: {json.dumps(group.get('name') or 'All', ensure_ascii=False)}", f'covers_to: "{notes.utc(until)}"',
+             f"digest: {json.dumps(group['name'], ensure_ascii=False)}", f'covers_to: "{notes.utc(until)}"',
              f"shows: {json.dumps(list(dict.fromkeys(names)), ensure_ascii=False)}", "---",
-             f"# {named(group)}: {week(until)}", ""]
+             f"# {heading(group, until)}", ""]
     shows = len(set(names))
     lines += [f"{len(episodes)} episode{'s' * (len(episodes) > 1)} from {shows} show{'s' * (shows > 1)}"
               + (" · sample, not the scheduled digest" if sample else ""), ""]
@@ -575,16 +590,16 @@ def digest_note(answer: str, model: str, episodes: list[dict], boxes: list[dict 
 
 
 def note_path(group: dict, until: datetime, sample: bool = False) -> Path:
-    """Where this Monday's note goes. A file there that is not this digest is never written over."""
+    """Where this digest's note goes. A file there that is not this digest is never written over."""
     local = until.astimezone(ZONE)
-    stem = f"{local:%Y-%m-%d} - {group.get('name') or 'Podcast'} digest" + (" (sample)" if sample else "")
+    stem = f"{local:%Y-%m-%d} - {group['name']} digest" + (" (sample)" if sample else "")
     folder = podshows.digest_folder(group)
     for number in range(1, 20):
         path = folder / f"{stem}{f' {number}' if number > 1 else ''}.md"
         if not path.exists():
             return path
         front = notes.read_front(path.read_text(encoding="utf-8", errors="replace"))
-        if front.get("digest") == (group.get("name") or "All") and str(front.get("covers_to")) == notes.utc(until):
+        if front.get("digest") == group["name"] and str(front.get("covers_to")) == notes.utc(until):
             return path
     raise DigestError("no free name for the digest's note")
 
@@ -616,7 +631,7 @@ def headlines(answer: str, episodes: list[dict], group: dict, until: datetime, p
         blocks.append(f"**{plain(title)}**\n{headline(text)[0]}" + (" (unverified)" if unsure else ""))
     link = open_link(path)
     blocks.append(f"[Open the digest in Obsidian]({link})" if link else f"📄 {path.relative_to(podshows.ROOT).with_suffix('').as_posix()}")
-    return split(f"📚 **{named(group)}: {week(until)}**", blocks)
+    return split(f"📚 **{heading(group, until)}**", blocks)
 
 
 # ---------------------------------------------------------------- one digest
@@ -624,7 +639,7 @@ def headlines(answer: str, episodes: list[dict], group: dict, until: datetime, p
 def compose(person: str, group: str, slot: str) -> dict:
     """{"episodes": [ids], "messages": [texts]} of a person's digest of a group due at this slot, its note
     saved; both empty when no note is waiting. Made again after a failure, it writes the same file."""
-    shows = shows_for(person, group)
+    shows = digests_for(person).get(group, {})
     with store.transaction() as db:
         covered = {row["episode"] for row in db.execute("SELECT episode FROM digested WHERE person = ?", (person,))}
     waiting = collect(shows, {key: show["themes"][person] for key, show in shows.items()}, slot, covered)
@@ -640,42 +655,43 @@ def compose(person: str, group: str, slot: str) -> dict:
         path = note_path(made, until)
         save_note(path, digest_note(answer, model, chosen, boxes, why_none, made, until, held))
         messages = headlines(answer, chosen, made, until, path)
-    except (DigestError, OSError, ValueError) as error:          # the week is not lost: all of it goes to the chat
+    except (DigestError, OSError, ValueError) as error:          # the digest is not lost: all of it goes to the chat
         print(f"the digest's note was not saved ({error if isinstance(error, DigestError) else type(error).__name__})", file=sys.stderr)
-        messages = render(answer, chosen, until, held)
+        messages = render(answer, chosen, made, until, held)
         messages[-1] += "\n\n⚠️ The note could not be saved, so the whole digest is here."
     return {"episodes": [item["episode"] for item in chosen], "messages": messages}
 
 
-def finish(person: str, group: str, slot: str, made: dict) -> None:
-    """Record the digest and queue its messages, in one transaction. A slot already done changes nothing."""
+def finish(person: str, group: str, slot: str, made: dict, moment: datetime) -> None:
+    """Record the digest finished at this moment and queue its messages, in one transaction. A slot already done
+    changes nothing."""
+    send = stamp(first_send(moment, podshows.group_settings(group)))
     with store.transaction() as db:
         if progress(db, person, group).get("done", "") >= slot:
             return
         for episode in made["episodes"]:
             db.execute("INSERT OR IGNORE INTO digested (person, episode, slot) VALUES (?, ?, ?)", (person, episode, slot))
         for message in made["messages"]:
-            store.send_later(db, person, message)
+            store.send_later(db, person, message, send)
         save_progress(db, person, {"done": slot}, group)
 
 
 def preview(until: str, days: int, names: str, group: str = "", save: bool = False) -> str:
     """A digest as it would be written: the chat message and the note. Nothing is sent or recorded."""
-    if until:
-        end = datetime.combine(datetime.strptime(until, "%Y-%m-%d").date(), START, ZONE).astimezone(timezone.utc)
-    else:
-        end = datetime.now(timezone.utc)
-    registry, admin = podshows.load(), users.admin()[0]
+    if not names and not group:
+        raise LookupError("name a group or some shows")
     if group and not podshows.known_group(group):
         raise LookupError(f"no group called {group}")
+    made = podshows.group_settings(group) if group else {"name": "Selected", **podshows.SCHEDULE}
+    end = at_time(made, datetime.strptime(until, "%Y-%m-%d")) if until else datetime.now(timezone.utc)
+    registry, admin = podshows.load(), users.admin()[0]
     keys = [podshows.find(registry, name.strip()) for name in names.split(";") if name.strip()]
-    shows = {key: registry[key] for key in keys} if keys else shows_for(admin, podshows.known_group(group) if group else None)
+    shows = {key: registry[key] for key in keys} if keys else digests_for(admin).get(podshows.known_group(group), {})
     begin = stamp(end - timedelta(days=days))
     waiting = collect(shows, dict.fromkeys(shows, begin), stamp(end), set())
     if not waiting:
         return "No notes in that period: no digest would be made."
     chosen, held = waiting[:MOST], len(waiting[MOST:])
-    made = podshows.group_settings(group)
     answer, model = write(chosen)
     boxes, why_none = background(answer, len(chosen), made)
     path = note_path(made, end, sample=True)
@@ -688,17 +704,23 @@ def preview(until: str, days: int, names: str, group: str = "", save: bool = Fal
 def status() -> str:
     lines = []
     for person, user in users.load().items():
-        shows = shows_for(person)
-        for group in sorted({show.get("group") or "" for show in shows.values()}):
+        for group, shows in digests_for(person).items():
+            folders = ", ".join(sorted(show["folder"] for show in shows.values()))
+            if not group:
+                lines.append(f"{user.get('name', person)}, in no digest until in a group (podshows.py themes <show> = on gives each its own): {folders}.")
+                continue
             made = podshows.group_settings(group)
             with store.transaction() as db:
                 entry = progress(db, person, group)
-            lines.append(f"{user.get('name', person)}" + (f", {made['name']}" if group else "") + ": "
-                         + ", ".join(sorted(show["folder"] for show in shows_for(person, group).values()))
+            again = entry.get("next_try", "")
+            if again:                                   # only while its slot is still open then
+                last = latest_slot(datetime.fromisoformat(again.replace("Z", "+00:00")), made)
+                again = again if last and stamp(last) == entry["slot"] else ""
+            lines.append(f"{user.get('name', person)}, {made['name']}: {folders}. {podshows.when(made)}"
                          + f". Notes in {podshows.digest_folder(made).relative_to(podshows.ROOT).as_posix()}"
                          + (f", explained from {made['knowledge']}" if made.get("knowledge") else "")
                          + f". Last finished: {entry.get('done') or 'none yet'}."
-                         + (f" Trying {entry['slot']} again at {entry['next_try']}." if entry.get("next_try") else ""))
+                         + (f" Trying {entry['slot']} again at {again}." if again else ""))
     return "\n".join(lines) or "Nobody has a themes digest."
 
 
@@ -706,15 +728,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     trying = sub.add_parser("preview")
-    trying.add_argument("--until", default="", help="a date: notes made before 07:00 that day (default: now)")
+    trying.add_argument("--until", default="", help="a date: notes made before the digest's time that day (default: now)")
     trying.add_argument("--days", type=int, default=7)
-    trying.add_argument("--shows", default="", help="shows separated by ';' (default: those in your digest)")
+    trying.add_argument("--shows", default="", help="shows separated by ';' (or --group)")
     trying.add_argument("--group", default="", help="the shows and settings of this group")
     trying.add_argument("--save", action="store_true", help="also save the note, marked as a sample")
     sub.add_parser("status")
     grouping = sub.add_parser("group")
     grouping.add_argument("name")
-    for name, what in (("shows", "shows separated by ';' to put in it"), ("folder", "where its digests go, from the notes folder's root"),
+    for name, what in (("shows", "shows separated by ';' to put in it"), ("days", "the days it is due: mon-fri, or mon, wed (default mon)"),
+                       ("time", "the time it is due, London time (default 07:00)"), ("skip", "days it is never written or sent, even late ('' for none)"), ("folder", "where its digests go, from the notes folder's root"),
                        ("knowledge", "the folder of reference notes its themes are explained from ('' for none)"),
                        ("reader", "a sentence on who reads it and what they know"), ("tags", "the notes' tags, separated by commas")):
         grouping.add_argument(f"--{name}", default=None, help=what)
@@ -730,7 +753,7 @@ def main() -> int:
         if args.command == "compose":
             atomic_json(args.file, compose(args.person, args.group, args.slot))
         elif args.command == "group":
-            print(podshows.change_group(args.name, args.shows, {name: getattr(args, name) for name in ("folder", "knowledge", "reader", "tags")}))
+            print(podshows.change_group(args.name, args.shows, {name: getattr(args, name) for name in ("days", "time", "skip", "folder", "knowledge", "reader", "tags")}))
         else:
             print(status() if args.command == "status" else preview(args.until, args.days, args.shows, args.group, args.save))
     except (DigestError, LookupError) as error:

@@ -49,6 +49,7 @@ The admin is told when a member follows or unfollows a show.
 from __future__ import annotations
 
 import argparse
+import calendar
 import fcntl
 import json
 import os
@@ -537,7 +538,7 @@ def follow(show: dict, person: str, wanted: bool = True) -> bool:
     return True
 
 
-# ---- what reaches a person from a show they follow: each episode's message, the weekly themes digest
+# ---- what reaches a person from a show they follow: each episode's message, the themes digests
 
 def is_quiet(show: dict | None, person: str) -> bool:
     """The person wants no message for this show's finished episodes. Failures are always reported."""
@@ -550,7 +551,7 @@ def set_quiet(show: dict, person: str, on: bool) -> None:
 
 
 def set_themes(show: dict, person: str, on: bool) -> None:
-    """Put the show in the person's weekly themes digest, from now on (a show already in it keeps its start)."""
+    """Put the show in the person's themes digest, from now on (a show already in it keeps its start)."""
     since = dict(show.get("themes") or {})
     if on:
         since.setdefault(person, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
@@ -559,8 +560,32 @@ def set_themes(show: dict, person: str, on: bool) -> None:
     show["themes"] = since
 
 
-# ---- digest groups: PODNOTE_STATE/digests.json, {key: {name, folder, knowledge, reader, tags}}; a show names
-# its group (`group`, the key). Only poddigest uses them; a show in no group is in the one general digest.
+# ---- digest groups: PODNOTE_STATE/digests.json, {key: {name, days, time, skip, folder, knowledge, reader, tags}};
+# a show names its group (`group`, the key). Every digest is one group's: a show put in a digest without a group
+# gets one of its own. Only poddigest uses them.
+
+WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+SCHEDULE = {"days": ["mon"], "time": "07:00", "skip": []}     # what a group that sets none has; always London time
+
+
+def weekdays(text: str) -> list[str]:
+    """Days as they are saved, a list in the week's order, from "mon, wed" or "mon-fri" (both days included)."""
+    found = set()
+    for part in filter(None, (part.strip().lower() for part in text.split(","))):
+        ends = [end.strip() for end in part.split("-")]
+        places = [WEEK.index(end[:3]) if end[:3] in WEEK and end in (end[:3], calendar.day_name[WEEK.index(end[:3])].lower()) else -1
+                  for end in ends]
+        if len(ends) > 2 or -1 in places or places[0] > places[-1]:
+            raise SystemExit(f"not days of the week: {part} (say mon-fri, or mon, wed, fri)")
+        found.update(range(places[0], places[-1] + 1))
+    return [WEEK[place] for place in sorted(found)]
+
+
+def when(group: dict) -> str:
+    """A group's schedule in words."""
+    names = lambda days: ", ".join(day.capitalize() for day in days)
+    return f"{names(group['days'])} from {group['time']}" + (f", never on {names(group['skip'])}" if group["skip"] else "")
+
 
 def groups() -> dict[str, dict]:
     path = STATE / "digests.json"
@@ -574,8 +599,12 @@ def known_group(name: str) -> str:
 
 
 def group_settings(name: str) -> dict:
-    """A group's settings; {} for the general digest."""
-    return groups().get(known_group(name), {})
+    """All of a group's settings: what it sets, and the default schedule for what it does not."""
+    return {"name": name, **SCHEDULE, **groups().get(known_group(name), {})}
+
+
+def save_groups(everything: dict) -> None:
+    atomic_write(STATE / "digests.json", json.dumps(everything, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
 
 def inside_root(folder: str) -> Path:
@@ -604,18 +633,34 @@ def change_group(name: str, shows: str | None, settings: dict) -> str:
             changes[field] = inside_root(changes[field]).relative_to(ROOT).as_posix()
     if "tags" in changes:
         changes["tags"] = [tag.strip() for tag in changes["tags"].split(",") if tag.strip()]
+    for field in ("days", "skip"):
+        if field in changes:
+            changes[field] = weekdays(changes[field])
+    if changes.get("time"):
+        try:
+            changes["time"] = time.strftime("%H:%M", time.strptime(changes["time"], "%H:%M"))
+        except ValueError:
+            raise SystemExit(f"not a time of day: {changes['time']} (say 07:00)") from None
     key = name.lower()
     with editing() as registry:
         keys = [find(registry, one.strip()) for one in (shows or "").split(";") if one.strip()]
         everything = groups()
         entry = {**everything.get(key, {"name": name}), **changes}
         everything[key] = {field: value for field, value in entry.items() if value}
+        schedule = {**SCHEDULE, **everything[key]}
+        both = [day.capitalize() for day in schedule["days"] if day in schedule["skip"]]
+        if both:
+            raise SystemExit(f"{', '.join(both)} cannot be both a day for the digest and a day to skip")
         for show in keys:
             registry[show]["group"] = key
-        atomic_write(STATE / "digests.json", json.dumps(everything, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
-        members = sorted(show["folder"] for show in registry.values() if show.get("group") == key)
-    kept = [f"{field}: {value if isinstance(value, str) else ', '.join(value)}" for field, value in everything[key].items() if field != "name"]
-    return f"{everything[key]['name']}: " + (", ".join(members) or "no shows yet") + "." + "".join(f"\n{line}" for line in kept)
+        save_groups(everything)
+        members = sorted((show["folder"], bool(show.get("themes"))) for show in registry.values() if show.get("group") == key)
+    kept = [f"{field}: {value if isinstance(value, str) else ', '.join(value)}" for field, value in everything[key].items()
+            if field not in ("name", *SCHEDULE)]
+    waiting = [folder for folder, on in members if not on]
+    return "\n".join([f"{everything[key]['name']}: " + (", ".join(folder for folder, _ in members) or "no shows yet") + ".",
+                      f"when: {when(schedule)}", *kept,
+                      *([f"Not in the digest until switched on (podshows.py themes <show> = on): {', '.join(waiting)}"] if waiting else [])])
 
 
 def show_of_note(note_path: str) -> dict:
@@ -898,12 +943,22 @@ def setting_command(registry: dict, command: str, text: str, asker: Asker) -> st
             raise SystemExit(f"follow first: {', '.join(strange)}")
     for key in keys:
         (set_quiet if command == "quiet" else set_themes)(registry[key], asker.key, on)
+    if command == "themes" and on:
+        everything = groups()
+        for show in (registry[key] for key in keys if not registry[key].get("group")):
+            show["group"] = show["folder"].lower()
+            if show["group"] in everything:
+                raise SystemExit(f"there is already a group called {show['folder']}: put the show in a group first (poddigest.py group)")
+            everything[show["group"]] = {"name": show["folder"]}
+        save_groups(everything)
     named = ", ".join(registry[key]["folder"] for key in keys)
     if command == "quiet":
         return f"{named}: " + ("no message for each finished episode; failures are still reported." if on else
                                "each finished episode's message comes to you again.")
-    return f"{named}: " + ("in your Monday themes digest, from episodes made from now on." if on else
-                           "no longer in your Monday themes digest.")
+    if not on:
+        return f"{named}: no longer in a themes digest."
+    made = [group_settings(group) for group in dict.fromkeys(registry[key]["group"] for key in keys)]
+    return f"{named}: in your themes digest, from episodes made from now on.\n" + "\n".join(f"{group['name']}: {when(group)}" for group in made)
 
 
 def registry_command(command: str, text: str, asker: Asker) -> str:
