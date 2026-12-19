@@ -6,7 +6,8 @@ validation passes waiting for a retry, and every watched source's health.
     podstatus.py --problems   only what needs attention (nothing printed, exit 0, when all is well)
 
 A problem is something to act on: a source not read for STALE_HOURS, a message given up, one waiting
-over an hour, a queued episode retried more than once, a verification retry overdue. It changes nothing
+over an hour, a queued episode retried more than once, a verification retry overdue, a web search that
+failed in the last day. It changes nothing
 and runs nothing.
 """
 from __future__ import annotations
@@ -59,6 +60,20 @@ def verification_part() -> tuple[str, list[str]]:
             [f"verification of {Path(note).stem} overdue" for note in overdue])
 
 
+def web_part() -> tuple[str, list[str]]:
+    """Web searches for claims and books that failed in the last day (podverify records each)."""
+    from podverify import WEB_FAILURE_WORDS, brave_key, web_failures
+    if not brave_key():
+        return "Web search: off (no PODNOTE_BRAVE_API_KEY); claims are checked without the web.", []
+    failed = web_failures(24)
+    if not failed:
+        return "Web search: no failures in the last 24 h.", []
+    at, kind = failed[-1]
+    return (f"Web search: {len(failed)} failed in the last 24 h.",
+            [f"web search failed {len(failed)} times in the last 24 h (last {at[11:16]} UTC: "
+             f"{WEB_FAILURE_WORDS.get(kind, kind)}); claims checked then had no web evidence"])
+
+
 def sources_part() -> tuple[str, list[str]]:
     path = podmonitor.STATE / "monitor-state.json"
     state = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
@@ -91,7 +106,7 @@ def main() -> int:
     if refused:
         print(refused)
         return 1
-    parts = [queue_part(), verification_part(), sources_part(), runtime_part()]
+    parts = [queue_part(), verification_part(), web_part(), sources_part(), runtime_part()]
     problems = [problem for _, found in parts for problem in found]
     if args.problems:
         print("\n".join(problems)) if problems else None

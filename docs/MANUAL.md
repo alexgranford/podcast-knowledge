@@ -146,7 +146,7 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
 - **Unread for 48 hours** — reported once, and again only after recovering and failing anew.
 - **A fault on one show** — reported once; the pass goes on to the others.
 - **Overlap** — a pass that finds another still running does nothing; state is saved after each show.
-- **At a glance** — `scripts/podstatus.py` (admin): queue, messages waiting, validation retries, sources; `--problems` prints only what needs attention.
+- **At a glance** — `scripts/podstatus.py` (admin): queue, messages waiting, validation retries, web searches that failed in the last 24 hours, sources; `--problems` prints only what needs attention.
 
 ### The finished-note message
 
@@ -270,7 +270,7 @@ scripts/podsearch.py "<show>" "<words>" [--period "this year"] [--all] [--dry-ru
 
 - **`verify-record.json`** — everything the model saw and decided; a note already verified is skipped.
 - **Wikimedia** — rate-limits by User-Agent, so `PODNOTE_CONTACT` is sent with every call; at most about 65 calls a pass; waits when asked; skips a host that keeps refusing.
-- **Without a Brave key** — names, books and quotes are still checked; claims get no web evidence.
+- **Without a Brave key** — names, books and quotes are still checked; claims get no web evidence. With a key, every failed search (limit reached, key refused, unreachable) is recorded in `web-search.log` and shown by `podstatus.py`.
 - **The key's name** is the skill's own, because Hermes never hands its own keys to skill scripts.
 
 ### Several users
@@ -683,7 +683,7 @@ python3 -m pytest -q tests
 | --- | --- |
 | `scripts/check_install.py --installed <dir> --wrapper <wrapper>` | the cron runtime runs the same code as this checkout, and the wrapper starts it |
 | `scripts/check_hermes.py` | after a Hermes upgrade: sending, recognising people and the WhatsApp text path still work as the skill expects |
-| `scripts/podstatus.py --problems` | nothing needs attention: no source unread for two days, no message given up, no validation retry overdue |
+| `scripts/podstatus.py --problems` | nothing needs attention: no source unread for two days, no message given up, no validation retry overdue, no failed web search in the last day |
 
 ## Limitations and failure modes
 
@@ -752,7 +752,7 @@ scripts/podverify.py            external validation of names, works, quotes and 
 scripts/users.py                the people who use the skill, by name, and who is asking
 scripts/notify.py               one message to one person through Hermes (only people Hermes lets in)
 scripts/podusers.py             the admin's commands for people: list, rename, block, limit, identity
-scripts/podstatus.py            read-only health: queue, messages waiting, validation retries, sources
+scripts/podstatus.py            read-only health: queue, messages waiting, validation retries, web search, sources
 scripts/check_hermes.py         after a Hermes upgrade: does Hermes still offer what users and notify rely on?
 scripts/check_install.py        does an installed skill and its cron wrapper match this checkout?
 scripts/note_prompts.py         the prompts podnote sends (part notes, themes, summary, tags)
