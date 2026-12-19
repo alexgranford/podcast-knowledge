@@ -1163,7 +1163,7 @@ def render_references(grouped: dict[str, list[dict]], quotes: list[str], ideas: 
     if quotes:
         callouts = []
         for quote in quotes:
-            pieces = re.match(r'\s*([“"].+[”"])\s*[-–—]\s*(.*)\Z', quote) or re.split(r"\s[-–—]\s", quote, maxsplit=1)
+            pieces = re.match(r'\s*([“"].+[”"])(?:\s+-\s+|\s*[–—]\s*)(.*)\Z', quote) or re.split(r"\s[-–—]\s", quote, maxsplit=1)
             pieces = list(pieces.groups()) if isinstance(pieces, re.Match) else pieces
             text, who = pieces[0], pieces[1] if len(pieces) > 1 else ""
             callouts.append(f"> [!quote] {cell(who).rstrip('.') or 'Quote'}\n> {text.strip()}")

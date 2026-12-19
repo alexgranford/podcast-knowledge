@@ -624,3 +624,9 @@ def test_review_a_linked_idea_title_stays_whole_and_quotes_split_after_the_quota
     works, ideas, quotes = podverify.reference_entries(rendered)
     assert podverify.work_title_author(ideas[0])[:2] == ("Agency (philosophy)", "")
     assert quotes == ['"It is - truly - great" — Bob Smith']
+
+
+def test_review_a_hyphen_after_a_quoted_word_is_not_the_speaker():
+    import podverify
+    rendered = podverify.render_references({}, ['"Self"-made men build things — Bob'])
+    assert '> [!quote] Bob\n> "Self"-made men build things' in rendered
