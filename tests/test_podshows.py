@@ -152,3 +152,12 @@ def test_review_bad_group_tags_refused_and_good_ones_quoted(tmp_path, monkeypatc
 def test_review_export_lines_in_env():
     import settings
     assert settings.parse("export PODNOTE_X=1\nPODNOTE_Y=2") == {"PODNOTE_X": "1", "PODNOTE_Y": "2"}
+
+
+def test_review_year_and_yes_no_tags_are_quoted_and_pass(monkeypatch):
+    import podshows
+    import notecheck
+    for tag in ("2025", "no", "ai"):
+        line = f"tags: [{podshows.yaml_scalar(tag)}]"
+        note = f'---\norigin: agent\ncreated: "2026-01-01T00:00:00Z"\nupdated: "2026-01-01T00:00:00Z"\n{line}\n---\nx\n'
+        assert not [i for i in notecheck.validate_note(note, set(), set()) if "tag" in i["code"]], tag

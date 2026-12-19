@@ -450,14 +450,17 @@ def split_references(notes: str) -> tuple[str, list[str]]:
 ADVERT_REFERENCE = re.compile(r"\b(advert(isement)?s?|advertised|sponsor(ed|s|ship)?|ad read|promo(tion|tional)?)\b", re.I)
 
 
+QUOTE_OPEN, QUOTE_CLOSE = '"“„«»「『‘‹', '"”“»«」』’›'    # quotation marks of the note languages
+
+
 def split_entry(text: str) -> list[str]:
     """[what, about] of a reference entry: split at its first spaced dash, but a quotation's own dashes are
     kept (the speaker follows the closing quotation mark); a quotation with no speaker is one piece."""
-    if re.match(r"\s*[“\"]", text):
-        said = re.match(r'\s*([“"].+[”"])(?:\s+-\s+|\s*[–—]\s*)(.*)\Z', text)
+    if re.match(f"\\s*[{QUOTE_OPEN}]", text):
+        said = re.match(f"\\s*([{QUOTE_OPEN}].+[{QUOTE_CLOSE}])(?:\\s+-\\s+|\\s*[–—]\\s*)(.*)\\Z", text)
         if said:
             return [said.group(1), said.group(2)]
-        if re.fullmatch(r'\s*[“"].*[”"][\s.]*', text):
+        if re.fullmatch(f"\\s*[{QUOTE_OPEN}].*[{QUOTE_CLOSE}][\\s.]*", text):
             return [text.strip()]
     return re.split(r"\s[-\u2013\u2014]\s", text, maxsplit=1)
 

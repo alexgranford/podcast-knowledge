@@ -630,3 +630,9 @@ def test_review_a_hyphen_after_a_quoted_word_is_not_the_speaker():
     import podverify
     rendered = podverify.render_references({}, ['"Self"-made men build things — Bob'])
     assert '> [!quote] Bob\n> "Self"-made men build things' in rendered
+
+
+def test_review_other_languages_quotation_marks_keep_their_dashes():
+    import podnote
+    assert podnote.split_entry("„Geh groß - oder geh heim“ — Trainer") == ["„Geh groß - oder geh heim“", "Trainer"]
+    assert podnote.split_entry("« Tout ou rien - toujours » — Coach") == ["« Tout ou rien - toujours »", "Coach"]

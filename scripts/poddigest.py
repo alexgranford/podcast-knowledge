@@ -449,7 +449,8 @@ def background(answer: str, count: int, group: dict) -> tuple[list[dict | None],
         return made, "" if any(made) else "no article explained these themes"
     except (Exception, SystemExit) as error:     # the digest goes out without them (SystemExit: folder outside the notes folder)
         print(f"no explanations ({type(error).__name__})", file=sys.stderr)
-        return none, "the local model could not write them this time"
+        return none, ("the knowledge folder is outside the notes folder" if isinstance(error, SystemExit)
+                      else "the local model could not write them this time")
 
 
 # ---------------------------------------------------------------- the messages
@@ -541,15 +542,7 @@ def wikilink(path: Path, label: str) -> str:
     return f"[[{target}|{re.sub(r'[|#^]', ' ', plain(label))}]]"
 
 
-SAFE_SCALAR = re.compile(r"[A-Za-z0-9_][\w.@/+-]*")
-NUMBER_LIKE = re.compile(r"[\d.+-]+")
-YAML_WORDS = {"null", "true", "false", "yes", "no", "on", "off", "~"}
-
-
-def yaml_scalar(value: str) -> str:
-    """value as a front-matter scalar: as it is when YAML reads it back as that same text, else quoted."""
-    plain = SAFE_SCALAR.fullmatch(value) and not NUMBER_LIKE.fullmatch(value) and value.lower() not in YAML_WORDS
-    return value if plain else json.dumps(value)
+yaml_scalar = podshows.yaml_scalar                   # one rule for the digest note and the tag check
 
 
 def where(group: dict) -> str:
@@ -576,7 +569,7 @@ def digest_note(answer: str, model: str, episodes: list[dict], boxes: list[dict 
 
     now = notes.utc_now()
     lines = ["---", "origin: agent", f"model: {yaml_scalar(model)}", f'created: "{created or now}"', f'updated: "{now}"',
-             *([f"tags: [{', '.join(group['tags'])}]"] if group.get("tags") else []),
+             *([f"tags: [{', '.join(yaml_scalar(tag) for tag in group['tags'])}]"] if group.get("tags") else []),
              f"digest: {json.dumps(group['name'], ensure_ascii=False)}", f'covers_to: "{notes.utc(until)}"',
              f"shows: {json.dumps(list(dict.fromkeys(names)), ensure_ascii=False)}", "---",
              f"# {heading(group, until)}", ""]
