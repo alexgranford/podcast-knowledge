@@ -184,7 +184,7 @@ and a command's ` = ` (with spaces) is what separates the show from the people. 
 
 - "Why did this episode fail?" → Find its link or job id in `failed.txt`, `done.txt`, `queue-state.json` (the store's export)
   and `podqueue.py list`; inspect the job's source record and any partial audio, then trace the failure
-  through the source connector, the downloader, the retry decision (podnote's `RETRY: later` line, or a
+  through the source connector, the downloader, the retry decision (podnote's `RETRY: later` or final `RETRY: no` line, or a
   timeout) and `plain_reason`. Do not infer a feed outage from the user-facing summary. For a YouTube
   download failure, tell resolving from transfer: a redirect to anything but the same stream, a refused
   signed link, a size mismatch. A fresh resolve plus a one-byte range request can show whether it works
@@ -274,7 +274,7 @@ the queue line.
 
 1. Never edit a produced note. Never retry an episode by hand unless asked: the queue already retries
    what a later try may fix (podnote's `RETRY: later`, at 1, 3, 6 and 12 hours) and reports the final
-   verdict itself; anything else fails at once. Check the queue state before promising a retry.
+   verdict itself; anything else fails at once. `RETRY: no` is final: a retry would transcribe the whole episode again. Check the queue state before promising a retry.
 2. A recurring misheard name that is wrong in every show, or a sponsor phrase that slips through →
    (the admin's to approve: it changes every show's notes) one line in `names.txt`, which lives in the state folder (`$PODNOTE_STATE/names.txt`), not in the skill
    folder. Hosts belong to the show registry (above), not to `names.txt`.

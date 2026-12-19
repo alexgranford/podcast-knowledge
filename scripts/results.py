@@ -5,6 +5,7 @@ read with parse, so the caller never interprets sentences meant for people.
     STATUS: <word>      how it ended: complete, partial
     STOPPED: <reason>   the run stopped and wrote nothing; the reason in plain words
     RETRY: later        that stop is one a later try may fix (a source or the model server away)
+    RETRY: no           final, whatever the reason says: the transcription gave up with work kept
     EXISTS: <path>      the episode is already made: this note (from this source or another)
 
 Anything else podnote prints is for people. A kind printed twice: the first one counts.

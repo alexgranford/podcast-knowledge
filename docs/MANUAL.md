@@ -24,6 +24,7 @@ scripts/podnote.py "<url>" --force --retranscribe       # transcribe again (the 
 | `STATUS: complete` | written, or already up to date; the only case with exit code 0 |
 | `STOPPED: <reason>` | no note written; the old one stays; no traceback |
 | `RETRY: later` | that stop is one a later try may fix |
+| `RETRY: no` | final: the transcription record gave up with windows already kept, and a later try would only transcribe the whole episode again; never retry it by hand |
 | `EXISTS: <note>` | the episode already has this note |
 
 **Names context:**
@@ -92,7 +93,7 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
   - a server or network error;
   - audio not yet served for an episode under a day old;
   - YouTube's bot check, or a premiere;
-  - the model server unreachable.
+  - the model server unreachable, or failing mid-transcription (a part of the episode gets two tries; once the same part has failed both, the failure is final rather than the whole episode being transcribed again).
 
   Anything else (a removed video, a bad link, an incomplete note) is reported at once; the old note stays. Retries are silent.
 - **Long episodes** — a run stops podnote at 40 minutes (Hermes allows a script one hour), and transcription runs at about seven times real time, so an episode over about three hours needs several runs. A run stopped by the time limit that saved new work carries on at the next tick, up to six times, without counting as a failure.

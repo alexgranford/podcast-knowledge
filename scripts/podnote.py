@@ -1218,7 +1218,8 @@ def main() -> int:
         return 1
     except RuntimeError as error:          # transcription, state kernel and model-server errors
         results.emit("STOPPED", f"{error}")
-        verdict(getattr(error, "retryable", False))     # the model server failed or was busy: a later try may work
+        # the model server failed or was busy: a later try may work (not a speech-detection crash: reported at once)
+        verdict(getattr(error, "retryable", False) and getattr(error, "failure_code", "") != "vad_process_failed")
         return 1
     except KeyboardInterrupt:
         results.emit("STOPPED", "interrupted")

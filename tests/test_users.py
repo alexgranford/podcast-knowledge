@@ -691,3 +691,14 @@ def test_review_the_queue_honours_a_final_verdict():
     import podqueue
     source = Path(podqueue.__file__).read_text(encoding="utf-8")
     assert 'found.get("RETRY") != "no" and' in source
+
+
+def test_review_a_speech_detection_crash_is_reported_at_once(people, capsys):
+    import podnote
+    from podcast_transcription import WindowRequestError
+    session(people, "telegram", "111", "Jo")
+    people.setattr(sys, "argv", ["podnote.py", "--job-dir", "/nowhere/job"])
+    podnote.ASR_RECORD = None
+    with mock.patch.object(podnote, "run", side_effect=WindowRequestError("unknown_internal", "vad_process_failed", "crash", True)):
+        assert podnote.main() == 1
+    assert "RETRY" not in capsys.readouterr().out
