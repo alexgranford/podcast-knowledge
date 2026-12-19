@@ -15,6 +15,10 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 - A message held for a later time (a digest kept for the group's next day) no longer holds up that person's other messages.
 - A model's name correction is never read as a substitution pattern.
 - A model name that YAML would misread is quoted in the digest note's front matter.
+- **A note is never finished from themes made while a part was missing.** When one part's model call failed, the themes and summary made from the incomplete notes were cached, and the retry then wrote a "complete" note without that part. They are now cached only from complete parts.
+- **Re-making a note already in the library is the admin's.** A member's `podqueue.py add <link> --force` still makes the other source's copy of an episode, but no longer overwrites an existing note.
+- **A second validation pass keeps a linked idea's title whole** ("Agency (philosophy)" stayed one title), and a quote with a " - " inside it keeps its speaker.
+- Names-file rules tagged with a three-letter language code (`[yue]`) are read; a fix's text is never read as a substitution pattern; a rewritten note keeps its file permissions.
 
 ## [6.5.0] - 2026-12-17
 

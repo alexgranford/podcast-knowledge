@@ -600,7 +600,7 @@ def test_review_a_second_pass_keeps_the_references_it_wrote():
         [{"title": "Moral hazard", "url": "https://en.wikipedia.org/wiki/Moral_hazard", "origin": "", "context": "insurance"}])
     works, ideas, quotes = podverify.reference_entries("# Note\n\n" + rendered + "\n")
     assert works == ["*The Big Short* (Michael Lewis) — on the 2008 crash", "*Dodd-Frank Act* — reform"]
-    assert ideas == ["Moral hazard — insurance"]
+    assert ideas == ["*Moral hazard* — insurance"]
     assert quotes == ["Markets can stay irrational longer than you can stay solvent — Keynes"]
 
 
@@ -613,3 +613,14 @@ def test_review_plain_bullets_still_read():
 def test_review_three_letter_languages_pass_the_note_check():
     import notecheck
     assert notecheck.EPISODE_PROFILE["fields"]["language"]["pattern"] == "[a-z]{2,3}"
+
+
+def test_review_a_linked_idea_title_stays_whole_and_quotes_split_after_the_quotation():
+    import podverify
+    rendered = podverify.render_references(
+        {}, ['"It is - truly - great" — Bob Smith'],
+        [{"title": "Agency (philosophy)", "url": "https://en.wikipedia.org/wiki/Agency_%28philosophy%29", "origin": "", "context": "free will"}])
+    assert '> [!quote] Bob Smith\n> "It is - truly - great"' in rendered
+    works, ideas, quotes = podverify.reference_entries(rendered)
+    assert podverify.work_title_author(ideas[0])[:2] == ("Agency (philosophy)", "")
+    assert quotes == ['"It is - truly - great" — Bob Smith']

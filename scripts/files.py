@@ -19,6 +19,8 @@ def atomic_bytes(path: str | Path, body: bytes, mode: int | None = None) -> None
             stream.write(body)
             stream.flush()
             os.fsync(stream.fileno())
+        if mode is None and path.exists():             # a rewrite keeps the file's permissions
+            mode = path.stat().st_mode & 0o777
         if mode is not None:
             os.chmod(temporary, mode)
         os.replace(temporary, path)

@@ -526,6 +526,16 @@ class SynthesiseTests(NamesFileTestCase):
         with self.assertRaises(podnote.Stop):
             self.run_with(FakeModel(section=requests.exceptions.ConnectionError("refused")))
 
+    def test_review_a_failed_part_leaves_no_themes_or_summary_cached(self):
+        first = FakeModel(section=("half a part", "length"))
+        _, problems = self.run_with(first)
+        self.assertTrue(problems)
+        again = FakeModel()
+        note, problems = self.run_with(again)
+        self.assertEqual([], problems)
+        self.assertIn("themes", again.calls)                  # made again from the complete parts
+        self.assertIn("summary", again.calls)
+
     def test_rerun_reuses_cache_for_the_same_model_only(self):
         first = FakeModel()
         self.run_with(first)

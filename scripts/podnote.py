@@ -335,7 +335,7 @@ BUILTIN_DROPS = ["sponsored by", "brought to you by", "discount code", "promo co
                  "http", ".com", "www."]
 
 
-RULE_LANGUAGES = re.compile(r"^\[\s*([a-z]{2}(?:\s*,\s*[a-z]{2})*)\s*\]\s*", re.I)   # "[de] " or "[de, fr] "
+RULE_LANGUAGES = re.compile(r"^\[\s*([a-z]{2,3}(?:\s*,\s*[a-z]{2,3})*)\s*\]\s*", re.I)   # "[de] " or "[de, fr] "
 
 
 def name_rules(language: str | None = None) -> list[str]:
@@ -403,7 +403,7 @@ def apply_names(text: str, fixes: dict | None = None, language: str | None = Non
                 text = re.sub(rf"\b{re.escape(stem)}(\w*)", lambda m, r=right, k=keep: r + (m.group(1) if k else ""),
                               text, flags=re.IGNORECASE)
             elif wrong:
-                text = re.sub(rf"\b{re.escape(wrong)}\b", right, text, flags=re.IGNORECASE)
+                text = re.sub(rf"\b{re.escape(wrong)}\b", lambda _, r=right: r, text, flags=re.IGNORECASE)
     return text + "\n"
 
 
@@ -899,7 +899,8 @@ def synthesise(root: Path, base_url: str, headers: dict, origin: dict | None = N
             else:
                 log(f"{label} not produced ({finish}); the note goes without it")
             return ""
-        atomic_write(saved, text)
+        if not problems:                                # made from complete parts: a retry after a failed part asks again
+            atomic_write(saved, text)
         return text
 
     minutes = round(duration / 60)

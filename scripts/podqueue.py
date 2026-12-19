@@ -293,7 +293,7 @@ def admit(url: str, source: str = "", peek: dict | None = None, language: str | 
     with queue_db() as db:
         queue, state = store.queue(db)
         queued = next((line for line in queue if episode_id_or_none(line) == episode), "")
-        own = None if force else in_library(ref)
+        own = None if force and not member else in_library(ref)   # re-making a note: the admin only
         found = "" if force or queued or own else twin(peek, queue, state)
         if queued:
             answer, wanted = f"Already queued (position {queue.index(queued) + 1} of {len(queue)}).", queued

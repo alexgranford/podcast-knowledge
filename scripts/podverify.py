@@ -597,8 +597,8 @@ def reference_entries(body: str) -> tuple[list[str], list[str], list[str]]:
                 quotes.append(line[2:].strip())
         elif line.startswith("- "):
             entry = line[2:].strip()
-            (ideas if part == "Ideas" else works).append(
-                re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", entry, count=1) if part == "Ideas" else entry)
+            (ideas if part == "Ideas" else works).append(        # a linked idea's title stays whole: "*Agency (philosophy)*"
+                re.sub(r"\[([^\]]+)\]\([^)]*\)", r"*\1*", entry, count=1) if part == "Ideas" else entry)
         elif part != "Ideas" and line.startswith("|") and not re.match(r"\| *(Title|-+) *\|", line):
             cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
             if len(cells) >= 3 and cells[0]:
@@ -1163,7 +1163,8 @@ def render_references(grouped: dict[str, list[dict]], quotes: list[str], ideas: 
     if quotes:
         callouts = []
         for quote in quotes:
-            pieces = re.split(r"\s[-–—]\s", quote, maxsplit=1)
+            pieces = re.match(r'\s*([“"].+[”"])\s*[-–—]\s*(.*)\Z', quote) or re.split(r"\s[-–—]\s", quote, maxsplit=1)
+            pieces = list(pieces.groups()) if isinstance(pieces, re.Match) else pieces
             text, who = pieces[0], pieces[1] if len(pieces) > 1 else ""
             callouts.append(f"> [!quote] {cell(who).rstrip('.') or 'Quote'}\n> {text.strip()}")
         blocks.append("### Quotes\n" + "\n\n".join(callouts))
