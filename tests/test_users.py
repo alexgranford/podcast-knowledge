@@ -643,3 +643,24 @@ def test_review_a_message_held_for_later_does_not_hold_up_the_rest(people):
     notify.sent.clear()
     assert podqueue.deliver() == 1
     assert [row["state"] for row in outbox()] == ["pending", "sent"]
+
+
+def test_review_a_failing_model_server_is_retried_later(people, capsys):
+    import podnote
+    from podcast_transcription import WindowRequestError
+    session(people, "telegram", "111", "Jo")
+    people.setattr(sys, "argv", ["podnote.py", "--job-dir", "/nowhere/job"])
+    for retryable, expect in ((True, True), (False, False)):
+        error = WindowRequestError("model_crashed", "x", "Connection aborted", retryable)
+        with mock.patch.object(podnote, "run", side_effect=error):
+            assert podnote.main() == 1
+        assert ("RETRY: later" in capsys.readouterr().out) is expect
+
+
+def test_review_quotes_keep_their_own_dashes():
+    import podnote
+    assert podnote.split_entry('"Go big - or go home, every single time" — Coach Carter') == ['"Go big - or go home, every single time"', "Coach Carter"]
+    assert podnote.split_entry('"Work hard — play hard"') == ['"Work hard — play hard"']
+    assert podnote.split_entry("Cosmos (documentary) — cited by Okafor") == ["Cosmos (documentary)", "cited by Okafor"]
+    section = podnote.references_section(['[quote] "Go big - or go home, every single time" — Coach Carter'])
+    assert "Go big - or go home" in section

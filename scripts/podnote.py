@@ -425,6 +425,18 @@ def split_references(notes: str) -> tuple[str, list[str]]:
 ADVERT_REFERENCE = re.compile(r"\b(advert(isement)?s?|advertised|sponsor(ed|s|ship)?|ad read|promo(tion|tional)?)\b", re.I)
 
 
+def split_entry(text: str) -> list[str]:
+    """[what, about] of a reference entry: split at its first spaced dash, but a quotation's own dashes are
+    kept (the speaker follows the closing quotation mark); a quotation with no speaker is one piece."""
+    if re.match(r"\s*[“\"]", text):
+        said = re.match(r'\s*([“"].+[”"])(?:\s+-\s+|\s*[–—]\s*)(.*)\Z', text)
+        if said:
+            return [said.group(1), said.group(2)]
+        if re.fullmatch(r'\s*[“"].*[”"][\s.]*', text):
+            return [text.strip()]
+    return re.split(r"\s[-\u2013\u2014]\s", text, maxsplit=1)
+
+
 def references_section(entries: list[str]) -> str:
     """## References from the parts' tagged works, ideas and quotes, in episode order, without asking a
     model. Untagged bullets are dropped, and so is anything the part note says came from an advert.
@@ -436,10 +448,10 @@ def references_section(entries: list[str]) -> str:
         if not tag:
             continue
         text = entry[tag.end():].strip()
-        about = re.split(r"\s[-\u2013\u2014]\s", text, maxsplit=1)
+        about = split_entry(text)
         if len(about) == 2 and ADVERT_REFERENCE.search(about[1]):
             continue                                       # an advert read out in the episode, not a citation
-        key = re.sub(r"\W+", "", re.split(r"\s[-\u2013\u2014]\s", text)[0].lower())
+        key = re.sub(r"\W+", "", about[0].lower())
         if not key or key in seen:
             continue
         seen.add(key)
@@ -447,7 +459,7 @@ def references_section(entries: list[str]) -> str:
             works.append(text)
         elif tag.group(1).lower() == "idea":
             ideas.append(text)
-        elif len(re.split(r"\s[-\u2013\u2014]\s", text)[0].split()) >= 4:
+        elif len(about[0].split()) >= 4:
             quotes.append(text)
     blocks = [f"### {title}\n" + "\n".join(f"- {item}" for item in items)
               for title, items in (("Works", works), ("Ideas", ideas), ("Quotes", quotes)) if items]
@@ -1182,6 +1194,8 @@ def main() -> int:
         return 1
     except RuntimeError as error:          # transcription, state kernel and model-server errors
         results.emit("STOPPED", f"{error}")
+        if getattr(error, "retryable", False):          # the model server failed or was busy: a later try may work
+            results.emit("RETRY", "later")
         return 1
     except KeyboardInterrupt:
         results.emit("STOPPED", "interrupted")

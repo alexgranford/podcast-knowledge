@@ -273,7 +273,10 @@ def fetch_audio(ref: Ref, metadata: dict, metadata_path: Path, audio: Path, log,
         log(f"the YouTube stream link was refused ({error}); resolving it again")
     try:
         download(video_info(ref.episode, fresh=True))
-    except audio_acquisition.AudioTransientError as error:
+    except audio_acquisition.AudioError as error:
+        if not isinstance(error, audio_acquisition.AudioTransientError) and \
+                not re.search(r"\bHTTP (403|404|410)\b|not the same stream|not the stream's", str(error)):
+            raise
         raise SourceError(f"YouTube's stream server would not serve the audio ({error}); try again later",
                           retry=True) from error
 

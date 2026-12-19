@@ -312,7 +312,8 @@ def validate_asr_window(raw_response: dict[str, Any], window: dict[str, Any], *,
         if str(segment.get("text") or "").strip():
             texts.append(str(segment["text"]).strip())
     text = str(raw_response.get("text") or "").strip() or " ".join(texts).strip()
-    if not text:
+    speech = _normalize_intervals(window.get("speech_segments_ms") or [], window["duration_ms"])
+    if not text and speech:
         raise TemporalCoverageError("ASR window contains no text")
     # oMLX 0.6.4 does not echo the requested model in verbose_json ASR
     # responses. The caller establishes model identity by holding the shared
@@ -326,9 +327,10 @@ def validate_asr_window(raw_response: dict[str, Any], window: dict[str, Any], *,
             f"ASR model mismatch: expected {expected_model}, received {provider_model}"
         )
     model = expected_model
-    speech = _normalize_intervals(window.get("speech_segments_ms") or [], window["duration_ms"])
-    if not speech:
-        raise TemporalCoverageError("VAD window contains no speech to validate")
+    if not speech:                  # no speech found here (an outro, silence): nothing to cover, and no text is kept
+        return {"accepted": True, "model": model, "provider_model_evidence": provider_model, "text_chars": 0,
+                "segment_count": 0, "speech_coverage_ratio": 1.0, "maximum_uncovered_speech_run_ms": 0,
+                "provider_duration_evidence": raw_response.get("duration"), "no_speech": True}
     asr = _normalize_intervals(sorted(asr_segments), window["duration_ms"])
     speech_total = sum(end - start for start, end in speech)
     covered = sum(_intersection_ms(speech_interval, asr_interval) for speech_interval in speech for asr_interval in asr)

@@ -641,9 +641,9 @@ class TranscriptionRunner:
                 elapsed_ms=int((time.monotonic() - started) * 1000), artifacts=[raw_descriptor],
             )
             raise
-        text = str(raw.get("text") or "").strip() or " ".join(
+        text = "" if coverage.get("no_speech") else (str(raw.get("text") or "").strip() or " ".join(
             str(segment.get("text") or "").strip() for segment in raw.get("segments") or []
-        ).strip()
+        ).strip())
         accepted_path = self.asr_root / "accepted" / f"{packet_id}.json"
         accepted_body = {
             "schema_version": 1,
