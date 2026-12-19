@@ -2,6 +2,12 @@
 
 Each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [6.5.2] - 2026-12-19
+
+### Fixed
+
+- **A failed web search is no longer silent.** When Brave Search refuses (a plan or spend limit, a refused key, rate limiting) or cannot be reached, the validation pass records it in `PODNOTE_STATE/web-search.log` (time and kind only; never the query). `podstatus.py` shows the failures of the last 24 hours and lists them under `--problems`, so claims checked without web evidence are no longer mistaken for claims the web had nothing on. Without a key, `podstatus.py` says web search is off.
+
 ## [6.5.1] - 2026-12-19
 
 Fixes from an independent review of 6.5.0. No new settings. On upgrade, delete `themes.md` and `summary.md` in any job folder still waiting for a retry: 6.5.0 may have made them from an incomplete transcript.

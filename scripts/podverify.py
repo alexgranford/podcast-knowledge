@@ -162,9 +162,39 @@ def brave_key() -> str:
     return os.environ.get("PODNOTE_BRAVE_API_KEY", "").strip()
 
 
+WEB_LOG = "web-search.log"        # PODNOTE_STATE: one line per failed search, "<UTC time>\t<kind>"
+WEB_LOG_KEEP = 500
+WEB_FAILURE_WORDS = {"402": "plan or spend limit reached (HTTP 402)", "401": "key refused (HTTP 401)",
+                     "403": "key refused (HTTP 403)", "429": "rate limited (HTTP 429)",
+                     "network": "Brave Search unreachable", "response": "unreadable answer"}
+
+
+def web_failed(kind: str) -> None:
+    """Record a failed web search, so a run of them is seen (podstatus, the daily brief) instead of
+    claims quietly looking as if the web had nothing on them. Never fails the caller."""
+    try:
+        path = podnote.STATE / WEB_LOG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = path.read_text(encoding="utf-8").splitlines()[-(WEB_LOG_KEEP - 1):] if path.is_file() else []
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        path.write_text("\n".join([*lines, f"{stamp}\t{kind}"]) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def web_failures(hours: float = 24) -> list[tuple[str, str]]:
+    """(time, kind) of the web searches that failed in the last `hours`, oldest first."""
+    path = podnote.STATE / WEB_LOG
+    if not path.is_file():
+        return []
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
+    found = [tuple(line.split("\t", 1)) for line in path.read_text(encoding="utf-8").splitlines() if "\t" in line]
+    return [(at, kind) for at, kind in found if at >= since]
+
+
 def web(query: str, limit: int = 4) -> list[dict]:
     """[{title, url, snippet}] for the top general web results from Brave Search (its own index; `site:`
-    and quoted phrases honoured); [] without a key or on failure."""
+    and quoted phrases honoured); [] without a key or on failure. A failure is recorded (web_failed)."""
     key = brave_key()
     if not key:
         return []
@@ -179,8 +209,13 @@ def web(query: str, limit: int = 4) -> list[dict]:
             break
         except urllib.error.HTTPError as error:
             if error.code != 429 or attempt == 2:
+                web_failed(str(error.code) if str(error.code) in WEB_FAILURE_WORDS else f"HTTP {error.code}")
                 return []
+        except (ValueError, json.JSONDecodeError):
+            web_failed("response")
+            return []
         except Exception:
+            web_failed("network")
             return []
     plain = lambda text: html.unescape(re.sub(r"<[^>]+>", "", text or ""))
     return [{"title": plain(hit.get("title")), "url": hit.get("url", ""), "snippet": plain(hit.get("description"))[:240]}
