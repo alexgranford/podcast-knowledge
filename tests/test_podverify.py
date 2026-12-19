@@ -587,3 +587,52 @@ class BraveSearchTests(unittest.TestCase):
     def test_no_key_means_no_web_evidence(self):
         with mock.patch.object(podverify, "brave_key", return_value=""):
             self.assertEqual([], podverify.web("anything"))
+
+
+# ---- independent review, 19 Dec 2026 ----
+
+def test_review_a_second_pass_keeps_the_references_it_wrote():
+    import podverify
+    books = [{"title": "The Big Short", "author": "Michael Lewis", "context": "on the 2008 crash", "book": {}}]
+    rendered = podverify.render_references(
+        {"Books": books, "Laws": [{"title": "Dodd-Frank Act", "author": "", "context": "reform"}]},
+        ["Markets can stay irrational longer than you can stay solvent - Keynes"],
+        [{"title": "Moral hazard", "url": "https://en.wikipedia.org/wiki/Moral_hazard", "origin": "", "context": "insurance"}])
+    works, ideas, quotes = podverify.reference_entries("# Note\n\n" + rendered + "\n")
+    assert works == ["*The Big Short* (Michael Lewis) — on the 2008 crash", "*Dodd-Frank Act* — reform"]
+    assert ideas == ["*Moral hazard* — insurance"]
+    assert quotes == ["Markets can stay irrational longer than you can stay solvent — Keynes"]
+
+
+def test_review_plain_bullets_still_read():
+    import podverify
+    body = "## References\n\n### Works\n- *A* (B) — c\n\n### Ideas\n- D — e\n\n### Quotes\n- four words or more here — X\n"
+    assert podverify.reference_entries(body) == (["*A* (B) — c"], ["D — e"], ["four words or more here — X"])
+
+
+def test_review_three_letter_languages_pass_the_note_check():
+    import notecheck
+    assert notecheck.EPISODE_PROFILE["fields"]["language"]["pattern"] == "[a-z]{2,3}"
+
+
+def test_review_a_linked_idea_title_stays_whole_and_quotes_split_after_the_quotation():
+    import podverify
+    rendered = podverify.render_references(
+        {}, ['"It is - truly - great" — Bob Smith'],
+        [{"title": "Agency (philosophy)", "url": "https://en.wikipedia.org/wiki/Agency_%28philosophy%29", "origin": "", "context": "free will"}])
+    assert '> [!quote] Bob Smith\n> "It is - truly - great"' in rendered
+    works, ideas, quotes = podverify.reference_entries(rendered)
+    assert podverify.work_title_author(ideas[0])[:2] == ("Agency (philosophy)", "")
+    assert quotes == ['"It is - truly - great" — Bob Smith']
+
+
+def test_review_a_hyphen_after_a_quoted_word_is_not_the_speaker():
+    import podverify
+    rendered = podverify.render_references({}, ['"Self"-made men build things — Bob'])
+    assert '> [!quote] Bob\n> "Self"-made men build things' in rendered
+
+
+def test_review_other_languages_quotation_marks_keep_their_dashes():
+    import podnote
+    assert podnote.split_entry("„Geh groß - oder geh heim“ — Trainer") == ["„Geh groß - oder geh heim“", "Trainer"]
+    assert podnote.split_entry("« Tout ou rien - toujours » — Coach") == ["« Tout ou rien - toujours »", "Coach"]

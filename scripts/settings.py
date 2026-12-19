@@ -23,6 +23,7 @@ def parse(text: str) -> dict[str, str]:
         if not line or line.startswith("#") or "=" not in line:
             continue
         name, value = line.split("=", 1)
+        name = re.sub(r"\Aexport\s+", "", name.strip())
         value = value.strip()
         if value[:1] in ("'", '"') and value[0] in value[1:]:
             value = value[1:value.index(value[0], 1)]

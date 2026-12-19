@@ -573,12 +573,37 @@ def candidate_names(body: str) -> list[str]:
 
 
 def reference_entries(body: str) -> tuple[list[str], list[str], list[str]]:
-    """(works, ideas, quotes) from a podnote References section (plain bullets)."""
-    refs = section(body, "References")
-    head, _, quotes_part = refs.partition("### Quotes")
-    works_part, _, ideas_part = head.partition("### Ideas")
-    bullets = lambda part: [line[2:].strip() for line in part.splitlines() if line.startswith("- ")]
-    return bullets(works_part), bullets(ideas_part), bullets(quotes_part)
+    """(works, ideas, quotes) from a References section: podnote's plain bullets, or the layout this pass
+    writes (a books table, linked ideas, quote callouts), so a second pass keeps them rather than losing them."""
+    works, ideas, quotes, part = [], [], [], "Works"
+    lines = section(body, "References").splitlines()
+    shown = lambda value: value not in ("", "—")
+    for index, line in enumerate(lines):
+        heading = re.match(r"### +(.+)", line)
+        if heading:
+            part = heading.group(1).strip()
+        elif part == "Quotes":
+            callout = re.match(r"> \[!quote\] *(.*)", line)
+            if callout:
+                said = []
+                for more in lines[index + 1:]:              # the callout's own lines, up to a blank line
+                    if not more.startswith(">") or more.startswith("> [!"):
+                        break
+                    said.append(more[1:].strip())
+                said, who = " ".join(said).strip(), callout.group(1).strip()
+                if said:
+                    quotes.append(said + (f" — {who}" if who and who != "Quote" else ""))
+            elif line.startswith("- "):
+                quotes.append(line[2:].strip())
+        elif line.startswith("- "):
+            entry = line[2:].strip()
+            (ideas if part == "Ideas" else works).append(        # a linked idea's title stays whole: "*Agency (philosophy)*"
+                re.sub(r"\[([^\]]+)\]\([^)]*\)", r"*\1*", entry, count=1) if part == "Ideas" else entry)
+        elif part != "Ideas" and line.startswith("|") and not re.match(r"\| *(Title|-+) *\|", line):
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if len(cells) >= 3 and cells[0]:
+                works.append(cells[0] + (f" ({cells[1]})" if shown(cells[1]) else "") + (f" — {cells[2]}" if shown(cells[2]) else ""))
+    return works, ideas, quotes
 
 
 def idea_link(title: str, hits: list[str], types: list[str], tagged: bool = False) -> tuple[str, str] | None:
@@ -894,10 +919,10 @@ def verify(path: Path, model=None) -> tuple[int, int]:
                     and spelling_variant(names[key][0], correct) \
                     and any(correct.lower() in str(e).lower() for e in names[key][1]):   # the evidence spells it so
                 wrong = names[key][0]
-                body, n = re.subn(rf"\b{re.escape(wrong)}\b", correct, body)
+                body, n = re.subn(rf"\b{re.escape(wrong)}\b", lambda _: correct, body)
                 front = re.sub(rf"(?m)^((?:hosts|guests):.*)$",
-                               lambda m: re.sub(rf"\b{re.escape(wrong)}\b", correct, m.group(1)), front)
-                front = re.sub(rf"(?m)^(\s*-\s+){re.escape(wrong)}\s*$", rf"\g<1>{correct}", front)
+                               lambda m: re.sub(rf"\b{re.escape(wrong)}\b", lambda _: correct, m.group(1)), front)
+                front = re.sub(rf"(?m)^(\s*-\s+){re.escape(wrong)}\s*$", lambda m: m.group(1) + correct, front)
                 if n:
                     changes.append(f"{wrong} → {correct} (name)")
 
@@ -1138,7 +1163,7 @@ def render_references(grouped: dict[str, list[dict]], quotes: list[str], ideas: 
     if quotes:
         callouts = []
         for quote in quotes:
-            pieces = re.split(r"\s[-–—]\s", quote, maxsplit=1)
+            pieces = podnote.split_entry(quote)
             text, who = pieces[0], pieces[1] if len(pieces) > 1 else ""
             callouts.append(f"> [!quote] {cell(who).rstrip('.') or 'Quote'}\n> {text.strip()}")
         blocks.append("### Quotes\n" + "\n\n".join(callouts))

@@ -620,6 +620,30 @@ def digest_folder(group: dict) -> Path:
     return inside_root(group["folder"]) if group.get("folder") else shows_root() / "_Digests"
 
 
+SAFE_SCALAR = re.compile(r"[A-Za-z0-9_][\w.@/+-]*")
+NUMBER_LIKE = re.compile(r"[\d.+-]+")
+YAML_WORDS = {"null", "true", "false", "yes", "no", "on", "off", "~"}
+
+
+def yaml_scalar(value: str) -> str:
+    """value as a front-matter scalar: as it is when YAML reads it back as that same text, else quoted."""
+    plain = SAFE_SCALAR.fullmatch(value) and not NUMBER_LIKE.fullmatch(value) and value.lower() not in YAML_WORDS
+    return value if plain else json.dumps(value)
+
+
+def tag_problems(tags: list[str]) -> str:
+    """Why these tags would stop a digest's note being saved (the check a note is saved by, on the tags written
+    as the digest writes them), or ""."""
+    import notecheck
+    import podnote
+    if len(set(tags)) != len(tags):
+        return "a tag given twice"
+    if any(not notecheck.TAG.fullmatch(tag) for tag in tags):
+        return "not a tag: " + ", ".join(tag for tag in tags if not notecheck.TAG.fullmatch(tag))
+    sample = f'---\norigin: agent\ncreated: "2026-01-01T00:00:00Z"\nupdated: "2026-01-01T00:00:00Z"\ntags: [{", ".join(yaml_scalar(tag) for tag in tags)}]\n---\nx\n'
+    return ", ".join(problem for problem in podnote.validate(sample, episode=False) if "tag" in problem)
+
+
 def change_group(name: str, shows: str | None, settings: dict) -> str:
     """Make or change a group: the settings given (None: as it is; "": none), and the shows put in it. All of
     it is checked before any is saved."""
@@ -633,6 +657,10 @@ def change_group(name: str, shows: str | None, settings: dict) -> str:
             changes[field] = inside_root(changes[field]).relative_to(ROOT).as_posix()
     if "tags" in changes:
         changes["tags"] = [tag.strip() for tag in changes["tags"].split(",") if tag.strip()]
+        bad = tag_problems(changes["tags"])
+        if bad:
+            raise SystemExit(f"these tags cannot go on a note ({bad}); use lowercase words joined by hyphens, "
+                             "each once, from the notes folder's tag list when it has one")
     for field in ("days", "skip"):
         if field in changes:
             changes[field] = weekdays(changes[field])

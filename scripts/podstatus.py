@@ -54,7 +54,7 @@ def verification_part() -> tuple[str, list[str]]:
     path = podqueue.STATE / "verify-retry.json"
     retries = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     overdue = [note for note, entry in retries.items()
-               if podqueue.parse_iso(entry["next_try"]) + podqueue.VERIFY_OVERDUE <= podqueue.now()]
+               if entry.get("next_try") and podqueue.parse_iso(entry["next_try"]) + podqueue.VERIFY_OVERDUE <= podqueue.now()]
     return (f"Verification: {len(retries)} waiting for a retry.",
             [f"verification of {Path(note).stem} overdue" for note in overdue])
 

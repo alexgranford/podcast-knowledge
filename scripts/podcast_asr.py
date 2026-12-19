@@ -297,6 +297,14 @@ def validate_asr_window(raw_response: dict[str, Any], window: dict[str, Any], *,
                         expected_model: str, policy: WindowPolicy | None = None) -> dict[str, Any]:
     """Validate ASR timestamps against VAD-positive speech, never raw duration."""
     policy = policy or WindowPolicy.load()
+    speech = _normalize_intervals(window.get("speech_segments_ms") or [], window["duration_ms"])
+    if not speech:                  # no speech found here (an outro, silence): nothing to cover, and no text is kept
+        provider_model = raw_response.get("model")
+        if provider_model is not None and provider_model != expected_model:
+            raise TemporalCoverageError(f"ASR model mismatch: expected {expected_model}, received {provider_model}")
+        return {"accepted": True, "model": expected_model, "provider_model_evidence": provider_model, "text_chars": 0,
+                "segment_count": 0, "speech_coverage_ratio": 1.0, "maximum_uncovered_speech_run_ms": 0,
+                "provider_duration_evidence": raw_response.get("duration"), "no_speech": True}
     segments_raw = raw_response.get("segments") or []
     asr_segments: list[tuple[int, int]] = []
     texts: list[str] = []
@@ -326,9 +334,6 @@ def validate_asr_window(raw_response: dict[str, Any], window: dict[str, Any], *,
             f"ASR model mismatch: expected {expected_model}, received {provider_model}"
         )
     model = expected_model
-    speech = _normalize_intervals(window.get("speech_segments_ms") or [], window["duration_ms"])
-    if not speech:
-        raise TemporalCoverageError("VAD window contains no speech to validate")
     asr = _normalize_intervals(sorted(asr_segments), window["duration_ms"])
     speech_total = sum(end - start for start, end in speech)
     covered = sum(_intersection_ms(speech_interval, asr_interval) for speech_interval in speech for asr_interval in asr)

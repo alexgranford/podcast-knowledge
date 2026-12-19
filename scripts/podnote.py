@@ -127,6 +127,29 @@ def asr_blocked(state_job: str) -> bool:
         store.close()
 
 
+ASR_RECORD: tuple[str, Path] | None = None          # (transcription record, job folder) of this run, once known
+
+
+def given_up() -> bool:
+    """Has this run's transcription record given up with windows already kept? A later try would then only
+    transcribe the whole episode again, so the failure is final."""
+    if not ASR_RECORD:
+        return False
+    try:
+        return any((ASR_RECORD[1] / "asr" / "accepted").glob("*.json")) and asr_blocked(ASR_RECORD[0])
+    except Exception:
+        return False
+
+
+def verdict(retry: bool) -> None:
+    """The RETRY line: "no" (final, honoured by the queue before its own retry rules) once the record gave up
+    with work kept, else "later" when a later try may work."""
+    if given_up():
+        results.emit("RETRY", "no")
+    elif retry:
+        results.emit("RETRY", "later")
+
+
 def asr_known(state_job: str) -> bool:
     """Does the transcription ledger already hold this record?"""
     from podcast_state import NotFound, PodcastStore
@@ -242,6 +265,8 @@ def front_half(url: str, retranscribe: bool = False, twin_check: bool = False, l
         log("transcript already on disk; skipping download and ASR")
         return root
     state_job = state_marker.read_text(encoding="utf-8").strip() if state_marker.is_file() else job_id
+    global ASR_RECORD
+    ASR_RECORD = (state_job, root)
     identity = f"{ref.source}:{ref.episode}" + (state_job[len(job_id):].replace("-asr-", "#asr-", 1) if state_job != job_id else "")
     audio = root / "source" / "episode-audio"
     if not audio.is_file():
@@ -335,7 +360,7 @@ BUILTIN_DROPS = ["sponsored by", "brought to you by", "discount code", "promo co
                  "http", ".com", "www."]
 
 
-RULE_LANGUAGES = re.compile(r"^\[\s*([a-z]{2}(?:\s*,\s*[a-z]{2})*)\s*\]\s*", re.I)   # "[de] " or "[de, fr] "
+RULE_LANGUAGES = re.compile(r"^\[\s*([a-z]{2,3}(?:\s*,\s*[a-z]{2,3})*)\s*\]\s*", re.I)   # "[de] " or "[de, fr] "
 
 
 def name_rules(language: str | None = None) -> list[str]:
@@ -403,7 +428,7 @@ def apply_names(text: str, fixes: dict | None = None, language: str | None = Non
                 text = re.sub(rf"\b{re.escape(stem)}(\w*)", lambda m, r=right, k=keep: r + (m.group(1) if k else ""),
                               text, flags=re.IGNORECASE)
             elif wrong:
-                text = re.sub(rf"\b{re.escape(wrong)}\b", right, text, flags=re.IGNORECASE)
+                text = re.sub(rf"\b{re.escape(wrong)}\b", lambda _, r=right: r, text, flags=re.IGNORECASE)
     return text + "\n"
 
 
@@ -425,6 +450,21 @@ def split_references(notes: str) -> tuple[str, list[str]]:
 ADVERT_REFERENCE = re.compile(r"\b(advert(isement)?s?|advertised|sponsor(ed|s|ship)?|ad read|promo(tion|tional)?)\b", re.I)
 
 
+QUOTE_OPEN, QUOTE_CLOSE = '"“„«»「『‘‹', '"”“»«」』’›'    # quotation marks of the note languages
+
+
+def split_entry(text: str) -> list[str]:
+    """[what, about] of a reference entry: split at its first spaced dash, but a quotation's own dashes are
+    kept (the speaker follows the closing quotation mark); a quotation with no speaker is one piece."""
+    if re.match(f"\\s*[{QUOTE_OPEN}]", text):
+        said = re.match(f"\\s*([{QUOTE_OPEN}].+[{QUOTE_CLOSE}])(?:\\s+-\\s+|\\s*[–—]\\s*)(.*)\\Z", text)
+        if said:
+            return [said.group(1), said.group(2)]
+        if re.fullmatch(f"\\s*[{QUOTE_OPEN}].*[{QUOTE_CLOSE}][\\s.]*", text):
+            return [text.strip()]
+    return re.split(r"\s[-\u2013\u2014]\s", text, maxsplit=1)
+
+
 def references_section(entries: list[str]) -> str:
     """## References from the parts' tagged works, ideas and quotes, in episode order, without asking a
     model. Untagged bullets are dropped, and so is anything the part note says came from an advert.
@@ -436,10 +476,10 @@ def references_section(entries: list[str]) -> str:
         if not tag:
             continue
         text = entry[tag.end():].strip()
-        about = re.split(r"\s[-\u2013\u2014]\s", text, maxsplit=1)
+        about = split_entry(text)
         if len(about) == 2 and ADVERT_REFERENCE.search(about[1]):
             continue                                       # an advert read out in the episode, not a citation
-        key = re.sub(r"\W+", "", re.split(r"\s[-\u2013\u2014]\s", text)[0].lower())
+        key = re.sub(r"\W+", "", about[0].lower())
         if not key or key in seen:
             continue
         seen.add(key)
@@ -447,7 +487,7 @@ def references_section(entries: list[str]) -> str:
             works.append(text)
         elif tag.group(1).lower() == "idea":
             ideas.append(text)
-        elif len(re.split(r"\s[-\u2013\u2014]\s", text)[0].split()) >= 4:
+        elif len(about[0].split()) >= 4:
             quotes.append(text)
     blocks = [f"### {title}\n" + "\n".join(f"- {item}" for item in items)
               for title, items in (("Works", works), ("Ideas", ideas), ("Quotes", quotes)) if items]
@@ -899,7 +939,8 @@ def synthesise(root: Path, base_url: str, headers: dict, origin: dict | None = N
             else:
                 log(f"{label} not produced ({finish}); the note goes without it")
             return ""
-        atomic_write(saved, text)
+        if not problems:                                # made from complete parts: a retry after a failed part asks again
+            atomic_write(saved, text)
         return text
 
     minutes = round(duration / 60)
@@ -1176,26 +1217,27 @@ def main() -> int:
         return run(args)
     except Stop as error:
         results.emit("STOPPED", f"{error}")
-        if error.retry:
-            results.emit("RETRY", "later")
+        verdict(error.retry)
         return 1
     except RuntimeError as error:          # transcription, state kernel and model-server errors
         results.emit("STOPPED", f"{error}")
+        # the model server failed or was busy: a later try may work (not a speech-detection crash: reported at once)
+        verdict(getattr(error, "retryable", False) and getattr(error, "failure_code", "") != "vad_process_failed")
         return 1
     except KeyboardInterrupt:
         results.emit("STOPPED", "interrupted")
         return 1
     except requests.exceptions.RequestException as error:
         results.emit("STOPPED", f"model server or network unreachable: {error}")
-        results.emit("RETRY", "later")
+        verdict(True)
         return 1
     except OSError as error:
         results.emit("STOPPED", f"{error}")
-        if isinstance(error, (ConnectionError, TimeoutError)):   # the network, not the disk
-            results.emit("RETRY", "later")
+        verdict(isinstance(error, (ConnectionError, TimeoutError)))   # the network, not the disk
         return 1
     except Exception as error:                      # anything else (a corrupt record): still one result line
         results.emit("STOPPED", f"{type(error).__name__}: {error}"[:300])
+        verdict(False)
         return 1
 
 

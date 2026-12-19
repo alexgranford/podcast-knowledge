@@ -214,7 +214,9 @@ def tell_admin(text: str) -> None:
 
 
 def deliver() -> int:
-    """Send the outbox's due messages one at a time, outside every lock; returns how many went out. A
+    """Send the outbox's due messages one at a time, outside every lock, each person's in the order queued (a
+    message waits while an earlier one to that person failed and is to be tried again; not behind one held for
+    a later time, such as a digest kept for the group's next day); returns how many went out. A
     send cut off mid-way (a crash) counts as not sent after 10 minutes and is tried again; a failed one
     is tried again after OUTBOX_WAITS, then given up (logged in notify.log, shown by `list`)."""
     sent = 0
@@ -222,8 +224,10 @@ def deliver() -> int:
         with store.transaction() as db:
             db.execute("UPDATE outbox SET state = 'pending', error = 'cut off mid-send' WHERE state = 'sending' "
                        "AND next_try < ?", (iso(now() - timedelta(minutes=10)),))
-            row = db.execute("SELECT * FROM outbox WHERE state = 'pending' AND next_try <= ? ORDER BY id LIMIT 1",
-                             (iso(now()),)).fetchone()
+            row = db.execute("SELECT * FROM outbox AS o WHERE state = 'pending' AND next_try <= ? AND NOT EXISTS "
+                             "(SELECT 1 FROM outbox AS e WHERE e.person = o.person AND e.id < o.id "
+                             "AND e.state IN ('pending', 'sending') AND (e.attempts > 0 OR e.next_try <= ?)) ORDER BY id LIMIT 1",
+                             (iso(now()), iso(now()))).fetchone()
             if row is None:
                 return sent
             db.execute("UPDATE outbox SET state = 'sending', attempts = attempts + 1, next_try = ? WHERE id = ?",
@@ -289,7 +293,7 @@ def admit(url: str, source: str = "", peek: dict | None = None, language: str | 
     with queue_db() as db:
         queue, state = store.queue(db)
         queued = next((line for line in queue if episode_id_or_none(line) == episode), "")
-        own = None if force else in_library(ref)
+        own = None if force and not member else in_library(ref)   # re-making a note: the admin only
         found = "" if force or queued or own else twin(peek, queue, state)
         if queued:
             answer, wanted = f"Already queued (position {queue.index(queued) + 1} of {len(queue)}).", queued
@@ -838,7 +842,7 @@ def tick() -> str:
                 entry["last_reason"] = f"{reason}; its work so far is saved, carrying on (run {entry['resumes'] + 1})"
                 store.save_queue(db, queue, state)
                 return ""
-            if (found.get("RETRY") == "later" or RETRYABLE.search(reason)) \
+            if found.get("RETRY") != "no" and (found.get("RETRY") == "later" or RETRYABLE.search(reason)) \
                     and entry.get("attempts", 0) < len(RETRY_HOURS):
                 first = parse_iso(entry.setdefault("first_failure", iso(now())))
                 entry["next_try"] = iso(first + timedelta(hours=RETRY_HOURS[entry.get("attempts", 0)]))

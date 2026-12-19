@@ -17,7 +17,8 @@ from typing import Any, Callable
 from audio_acquisition import probe_audio, sha256_file
 from contracts import validate
 from model_arbiter import DEFAULT_STATE as DEFAULT_MODEL_ARBITER_STATE, asr_model_session
-from podcast_asr import (
+from podcast_asr import (  # noqa: E402
+    _normalize_intervals,
     TemporalCoverageError,
     WindowPolicy,
     materialize_windows,
@@ -589,10 +590,13 @@ class TranscriptionRunner:
                     expected_revision=self.store.get_job(self.job_id)["revision"],
                 )
                 open_attempts = []
+        # A window in which VAD found no speech (an outro, silence) is never sent to the speech model: its answer
+        # over music could only loop or fail, and would be dropped anyway.
+        silent = not _normalize_intervals(window.get("speech_segments_ms") or [], window["duration_ms"])
         if not open_attempts:
             # The model slot is taken first: a busy slot is waiting, not a failed attempt, so it never
             # counts towards the ledger's attempt ceiling (and never blocks the episode).
-            slot = asr_model_session(
+            slot = contextlib.nullcontext({"base_url": self.omlx_base_url}) if silent else asr_model_session(
                 self.job_id, owner="podcast-transcription", model=self.asr_model,
                 state_root=self.model_arbiter_root, base_url=self.omlx_base_url,
                 operation=f"transcribe:{packet_id}",
@@ -608,7 +612,12 @@ class TranscriptionRunner:
                 raw_path.parent.mkdir(parents=True, exist_ok=True)
                 started = time.monotonic()
                 try:
-                    raw, hint_status = self._request_with_hint(window_audio, raw_path, window, settings["base_url"])
+                    if silent:
+                        raw, hint_status = {"model": self.asr_model, "text": "", "segments": [],
+                                            "finish_reason": "no_speech"}, "no speech: the model was not asked"
+                        atomic_json(raw_path, raw)
+                    else:
+                        raw, hint_status = self._request_with_hint(window_audio, raw_path, window, settings["base_url"])
                     if not raw_path.is_file():
                         atomic_json(raw_path, raw)
                 except Exception as caught:
@@ -622,6 +631,8 @@ class TranscriptionRunner:
                         expected_revision=self.store.get_job(self.job_id)["revision"],
                         elapsed_ms=int((time.monotonic() - started) * 1000),
                     )
+                    if self.store.get_job(self.job_id)["stage"] == "blocked_needs_human":
+                        error.retryable = False     # the record has given up: a later try could only start afresh
                     raise
         else:
             started = time.monotonic()
@@ -641,9 +652,9 @@ class TranscriptionRunner:
                 elapsed_ms=int((time.monotonic() - started) * 1000), artifacts=[raw_descriptor],
             )
             raise
-        text = str(raw.get("text") or "").strip() or " ".join(
+        text = "" if coverage.get("no_speech") else (str(raw.get("text") or "").strip() or " ".join(
             str(segment.get("text") or "").strip() for segment in raw.get("segments") or []
-        ).strip()
+        ).strip())
         accepted_path = self.asr_root / "accepted" / f"{packet_id}.json"
         accepted_body = {
             "schema_version": 1,
@@ -701,8 +712,11 @@ class TranscriptionRunner:
                         "confidence": None,
                     }
                     for body in bodies
+                    if body["text"]                     # a window with no speech (an outro) adds nothing
                 ],
             }
+            if not transcript["chunks"]:
+                raise TranscriptionError("no speech was found anywhere in the episode")
             # Per-window timing/coverage remains in immutable accepted-window
             # artifacts. The stage-boundary transcript uses the canonical
             # ordered-transcript contract consumed by post-ASR processing.

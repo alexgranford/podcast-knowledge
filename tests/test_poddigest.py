@@ -729,3 +729,13 @@ def test_a_group_is_checked_before_it_is_saved(library):
         with pytest.raises(SystemExit):
             podshows.change_group("Other", None, wrong)
     assert list(podshows.groups()) == ["news", "trade"]
+
+
+def test_review_a_folder_outside_the_notes_folder_never_stops_a_digest(monkeypatch):
+    import podshows
+    def outside(folder):
+        raise SystemExit(f"not a folder inside the notes folder: {folder}")
+    monkeypatch.setattr(podshows, "inside_root", outside)
+    text = answer(1)
+    boxes, why = poddigest.background(text, 1, {"knowledge": "Lib"})
+    assert boxes == [None] and why

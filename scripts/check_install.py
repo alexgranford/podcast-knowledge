@@ -12,7 +12,9 @@ from pathlib import Path
 
 MONITOR_FILES = ("scripts/podmonitor.py", "tests/test_podmonitor.py", "scripts/podfetch.py", "scripts/podqueue.py",
                  "scripts/podshows.py", "scripts/sources/__init__.py", "scripts/sources/apple.py",
-                 "scripts/sources/youtube.py")    # the monitor and what it calls to find and queue episodes
+                 "scripts/sources/youtube.py", "scripts/store.py", "scripts/users.py", "scripts/languages.py",
+                 "scripts/settings.py", "scripts/files.py", "scripts/notes.py", "scripts/notecheck.py",
+                 "scripts/notify.py", "scripts/results.py")    # the monitor and what it calls to find and queue episodes
 
 
 def verify(source: Path, installed: Path, wrapper: Path | None = None) -> list[str]:

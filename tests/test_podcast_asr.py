@@ -122,6 +122,15 @@ class CoverageTests(unittest.TestCase):
             "speech_segments_ms": [(0, 9500)], "end_boundary": None,
         }
 
+    def test_review_a_window_without_speech_is_accepted_empty(self) -> None:
+        window = {**self.window, "speech_segments_ms": []}
+        for raw in ({"text": "", "segments": []}, {"text": "♪ music ♪", "segments": [{"start": 0.0, "end": 9.0, "text": "♪"}]}):
+            result = validate_asr_window(raw, window, expected_model="Qwen3-ASR-1.7B-8bit", policy=self.policy)
+            self.assertTrue(result["accepted"] and result["no_speech"])
+            self.assertEqual(0, result["text_chars"])
+        with self.assertRaises(TemporalCoverageError):                        # speech but no text still fails
+            validate_asr_window({"text": "", "segments": []}, self.window, expected_model="Qwen3-ASR-1.7B-8bit", policy=self.policy)
+
     def test_vad_speech_coverage_passes_and_raw_duration_is_only_evidence(self) -> None:
         raw = {
             "model": "Qwen3-ASR-1.7B-8bit", "duration": 2.0, "text": "complete",

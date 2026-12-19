@@ -615,3 +615,90 @@ def test_two_processes_opening_a_new_store_at_once_both_succeed(tmp_path):
                 for _ in range(3)]
         errors = [run.communicate(timeout=60)[1] for run in runs]
         assert all(run.returncode == 0 for run in runs), errors
+
+
+def test_review_one_person_s_parts_go_out_in_order(people):
+    import store
+    with store.transaction() as db:
+        for part in ("part 1", "part 2", "part 3"):
+            store.send_later(db, "robin", part)
+        store.send_later(db, "jo", "other person")
+    calls = iter([False, True, True, True, True, True])
+    with mock.patch.object(notify, "send", side_effect=lambda *a, **k: next(calls)):
+        podqueue.deliver()                       # part 1 fails: parts 2 and 3 wait for it; jo's goes out
+    assert [row["state"] for row in outbox()] == ["pending", "pending", "pending", "sent"]
+    with store.transaction() as db:
+        db.execute("UPDATE outbox SET next_try = '2000-01-01T00:00:00Z' WHERE state = 'pending'")
+    with mock.patch.object(notify, "send", return_value=True):
+        notify.sent.clear()
+        assert podqueue.deliver() == 3
+    assert {row["state"] for row in outbox()} == {"sent"}
+
+
+def test_review_a_message_held_for_later_does_not_hold_up_the_rest(people):
+    import store
+    with store.transaction() as db:
+        store.send_later(db, "robin", "digest part", after="2099-01-01T07:00:00Z")
+        store.send_later(db, "robin", "a finished note")
+    notify.sent.clear()
+    assert podqueue.deliver() == 1
+    assert [row["state"] for row in outbox()] == ["pending", "sent"]
+
+
+def test_review_a_failing_model_server_is_retried_later(people, capsys):
+    import podnote
+    from podcast_transcription import WindowRequestError
+    session(people, "telegram", "111", "Jo")
+    people.setattr(sys, "argv", ["podnote.py", "--job-dir", "/nowhere/job"])
+    for retryable, expect in ((True, True), (False, False)):
+        error = WindowRequestError("model_crashed", "x", "Connection aborted", retryable)
+        with mock.patch.object(podnote, "run", side_effect=error):
+            assert podnote.main() == 1
+        assert ("RETRY: later" in capsys.readouterr().out) is expect
+
+
+def test_review_quotes_keep_their_own_dashes():
+    import podnote
+    assert podnote.split_entry('"Go big - or go home, every single time" — Coach Carter') == ['"Go big - or go home, every single time"', "Coach Carter"]
+    assert podnote.split_entry('"Work hard — play hard"') == ['"Work hard — play hard"']
+    assert podnote.split_entry("Cosmos (documentary) — cited by Okafor") == ["Cosmos (documentary)", "cited by Okafor"]
+    section = podnote.references_section(['[quote] "Go big - or go home, every single time" — Coach Carter'])
+    assert "Go big - or go home" in section
+
+
+def test_review_a_given_up_transcription_is_final_whatever_the_error(people, capsys, tmp_path):
+    import podnote
+    import requests
+    session(people, "telegram", "111", "Jo")
+    people.setattr(sys, "argv", ["podnote.py", "--job-dir", "/nowhere/job"])
+    (tmp_path / "asr" / "accepted").mkdir(parents=True)
+    (tmp_path / "asr" / "accepted" / "w1.json").write_text("{}")
+
+    def stopped_after_transcribing(error):
+        def run(args):
+            podnote.ASR_RECORD = ("record", tmp_path)
+            raise error
+        return run
+    for blocked, expect in ((True, "RETRY: no"), (False, "RETRY: later")):
+        with mock.patch.object(podnote, "asr_blocked", return_value=blocked), \
+                mock.patch.object(podnote, "run", stopped_after_transcribing(requests.exceptions.ConnectionError("down"))):
+            assert podnote.main() == 1
+        assert expect in capsys.readouterr().out
+    podnote.ASR_RECORD = None
+
+
+def test_review_the_queue_honours_a_final_verdict():
+    import podqueue
+    source = Path(podqueue.__file__).read_text(encoding="utf-8")
+    assert 'found.get("RETRY") != "no" and' in source
+
+
+def test_review_a_speech_detection_crash_is_reported_at_once(people, capsys):
+    import podnote
+    from podcast_transcription import WindowRequestError
+    session(people, "telegram", "111", "Jo")
+    people.setattr(sys, "argv", ["podnote.py", "--job-dir", "/nowhere/job"])
+    podnote.ASR_RECORD = None
+    with mock.patch.object(podnote, "run", side_effect=WindowRequestError("unknown_internal", "vad_process_failed", "crash", True)):
+        assert podnote.main() == 1
+    assert "RETRY" not in capsys.readouterr().out
