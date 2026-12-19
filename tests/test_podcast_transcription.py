@@ -438,3 +438,35 @@ def test_the_readiness_record_must_match_every_file_it_pins(tmp_path):
     assert pt.runtime_problem(tmp_path) == "VAD runtime readiness/hash validation failed"
     (tmp_path / "READY.json").unlink()
     assert pt.runtime_problem(tmp_path).startswith("VAD runtime readiness record is absent")
+
+
+class ReviewSpeechlessWindowTests(unittest.TestCase):
+    """Windows with no speech (review, 19 Dec 2026). Runs without the VAD runtime: its readiness check is stubbed
+    and the fixture's fake VAD answers."""
+
+    def test_an_episode_with_no_speech_at_all_stops_clearly(self):
+        if not __import__("shutil").which("ffmpeg"):
+            self.skipTest("ffmpeg is needed")
+        fixture_class = type("Fixture", (TranscriptionFixture,), {"__unittest_skip__": False, "runTest": lambda self: None})
+        fixture = fixture_class()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        original = fixture.fake_vad
+
+        def silent(audio, model, policy, output):
+            body = original(audio, model, policy, output)
+            body["speech_intervals_ms"] = []
+            atomic_json(output, body)
+            return body
+        fixture.fake_vad = silent
+        from unittest import mock
+        from podcast_transcription import TranscriptionError
+        with mock.patch.object(TranscriptionRunner, "validate_runtime", lambda self: {}):
+            with self.assertRaisesRegex(TranscriptionError, "no speech"):     # a transcription error, not a contract crash
+                fixture.runner().run_all()
+
+    def test_made_up_segments_over_music_do_not_fail_the_window(self):
+        from podcast_asr import validate_asr_window
+        window = {"sequence": 3, "start_ms": 0, "end_ms": 5000, "duration_ms": 5000, "speech_segments_ms": [], "end_boundary": None}
+        raw = {"text": "♪", "segments": [{"start": 0.0, "end": 99.0, "text": "♪"}]}
+        assert validate_asr_window(raw, window, expected_model="m")["no_speech"]

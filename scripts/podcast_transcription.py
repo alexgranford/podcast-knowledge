@@ -701,8 +701,11 @@ class TranscriptionRunner:
                         "confidence": None,
                     }
                     for body in bodies
+                    if body["text"]                     # a window with no speech (an outro) adds nothing
                 ],
             }
+            if not transcript["chunks"]:
+                raise TranscriptionError("no speech was found anywhere in the episode")
             # Per-window timing/coverage remains in immutable accepted-window
             # artifacts. The stage-boundary transcript uses the canonical
             # ordered-transcript contract consumed by post-ASR processing.
