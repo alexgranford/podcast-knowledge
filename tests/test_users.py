@@ -633,3 +633,13 @@ def test_review_one_person_s_parts_go_out_in_order(people):
         notify.sent.clear()
         assert podqueue.deliver() == 3
     assert {row["state"] for row in outbox()} == {"sent"}
+
+
+def test_review_a_message_held_for_later_does_not_hold_up_the_rest(people):
+    import store
+    with store.transaction() as db:
+        store.send_later(db, "robin", "digest part", after="2099-01-01T07:00:00Z")
+        store.send_later(db, "robin", "a finished note")
+    notify.sent.clear()
+    assert podqueue.deliver() == 1
+    assert [row["state"] for row in outbox()] == ["pending", "sent"]

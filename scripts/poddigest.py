@@ -556,8 +556,8 @@ def digest_note(answer: str, model: str, episodes: list[dict], boxes: list[dict 
         return linked(re.sub(r"__|`|==", "", text), link)
 
     now = notes.utc_now()
-    lines = ["---", "origin: agent", f"model: {model if re.fullmatch(r'[\w.@/+-]+', model) else json.dumps(model)}", f'created: "{created or now}"', f'updated: "{now}"',
-             *([f"tags: {json.dumps(group['tags'])}"] if group.get("tags") else []),
+    lines = ["---", "origin: agent", f"model: {model if re.fullmatch(r'[\w.@/+-]+', model) and not re.fullmatch(r'[\d.+-]+', model) else json.dumps(model)}", f'created: "{created or now}"', f'updated: "{now}"',
+             *([f"tags: [{', '.join(group['tags'])}]"] if group.get("tags") else []),
              f"digest: {json.dumps(group['name'], ensure_ascii=False)}", f'covers_to: "{notes.utc(until)}"',
              f"shows: {json.dumps(list(dict.fromkeys(names)), ensure_ascii=False)}", "---",
              f"# {heading(group, until)}", ""]

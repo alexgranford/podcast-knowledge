@@ -503,7 +503,7 @@ def test_each_group_has_its_own_digest_note_and_progress(library):
     assert "News podcasts: week to" in first and "Trade podcasts: week to 14 December 2026" in second
     assert "/_Digests/2026-12-14 - News digest" in first and "Work/Digests/2026-12-14 - Trade digest" in second
     text = (podshows.ROOT / "Work/Digests/2026-12-14 - Trade digest.md").read_text()
-    assert 'tags: ["ai"]' in text and 'digest: "Trade"' in text and "Episode 2" in text and "Episode 1" not in text
+    assert "tags: [ai]" in text and 'digest: "Trade"' in text and "Episode 2" in text and "Episode 1" not in text
     assert podnote.validate(text, episode=False) == []
 
 
