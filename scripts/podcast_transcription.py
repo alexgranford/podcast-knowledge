@@ -631,6 +631,8 @@ class TranscriptionRunner:
                         expected_revision=self.store.get_job(self.job_id)["revision"],
                         elapsed_ms=int((time.monotonic() - started) * 1000),
                     )
+                    if self.store.get_job(self.job_id)["stage"] == "blocked_needs_human":
+                        error.retryable = False     # the record has given up: a later try could only start afresh
                     raise
         else:
             started = time.monotonic()

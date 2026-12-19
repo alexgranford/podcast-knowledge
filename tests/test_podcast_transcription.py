@@ -490,6 +490,28 @@ class ReviewSpeechlessWindowTests(unittest.TestCase):
                 fixture.runner().run_all()
         self.assertEqual(0, fixture.asr_calls)
 
+    def test_a_model_server_failure_is_retryable_only_while_the_record_can_resume(self):
+        if not __import__("shutil").which("ffmpeg"):
+            self.skipTest("ffmpeg is needed")
+        fixture_class = type("Fixture", (TranscriptionFixture,), {"__unittest_skip__": False, "runTest": lambda self: None})
+        fixture = fixture_class()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        from unittest import mock
+        from podcast_transcription import WindowRequestError
+
+        def down(*args, **kwargs):
+            raise WindowRequestError("model_crashed", "server_down", "Connection aborted", True)
+        fixture.fake_asr = down
+        seen = []
+        with mock.patch.object(TranscriptionRunner, "validate_runtime", lambda self: {}):
+            for _ in range(2):
+                with self.assertRaises(WindowRequestError) as caught:
+                    fixture.runner().run_all()
+                seen.append(caught.exception.retryable)
+        self.assertEqual([True, False], seen)          # the second failure blocks the record: final, not a restart
+        self.assertEqual("blocked_needs_human", fixture.store.get_job(fixture.job_id)["stage"])
+
     def test_made_up_segments_over_music_do_not_fail_the_window(self):
         from podcast_asr import validate_asr_window
         window = {"sequence": 3, "start_ms": 0, "end_ms": 5000, "duration_ms": 5000, "speech_segments_ms": [], "end_boundary": None}
