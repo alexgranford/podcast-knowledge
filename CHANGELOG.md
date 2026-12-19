@@ -4,6 +4,14 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- **A group's tags are checked when they are set.** `group <name> --tags` refuses a tag the digest's note could not carry (spelling, a tag given twice, one missing from the notes folder's tag list). Before, a bad tag was saved and every digest of that group then failed to save its note, falling back to the chat. Tags are now written quoted.
+- **A digest folder or knowledge folder that has moved outside the notes folder no longer stops the digest.** The explanations are left out, or the whole digest goes to the chat, as the manual says; before, the digest was tried again and given up.
+- **One person's messages go out in the order they were queued.** When a send failed, later parts of a digest could arrive before the earlier part.
+- **`.env` lines written as `export NAME=value` are read.**
+- An unusual model name is quoted in the digest note's front matter.
+
 ## [6.5.0] - 2026-12-17
 
 ### Added

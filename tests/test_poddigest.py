@@ -503,7 +503,7 @@ def test_each_group_has_its_own_digest_note_and_progress(library):
     assert "News podcasts: week to" in first and "Trade podcasts: week to 14 December 2026" in second
     assert "/_Digests/2026-12-14 - News digest" in first and "Work/Digests/2026-12-14 - Trade digest" in second
     text = (podshows.ROOT / "Work/Digests/2026-12-14 - Trade digest.md").read_text()
-    assert "tags: [ai]" in text and 'digest: "Trade"' in text and "Episode 2" in text and "Episode 1" not in text
+    assert 'tags: ["ai"]' in text and 'digest: "Trade"' in text and "Episode 2" in text and "Episode 1" not in text
     assert podnote.validate(text, episode=False) == []
 
 
@@ -729,3 +729,13 @@ def test_a_group_is_checked_before_it_is_saved(library):
         with pytest.raises(SystemExit):
             podshows.change_group("Other", None, wrong)
     assert list(podshows.groups()) == ["news", "trade"]
+
+
+def test_review_a_folder_outside_the_notes_folder_never_stops_a_digest(monkeypatch):
+    import podshows
+    def outside(folder):
+        raise SystemExit(f"not a folder inside the notes folder: {folder}")
+    monkeypatch.setattr(podshows, "inside_root", outside)
+    text = answer(1)
+    boxes, why = poddigest.background(text, 1, {"knowledge": "Lib"})
+    assert boxes == [None] and why

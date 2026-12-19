@@ -620,6 +620,18 @@ def digest_folder(group: dict) -> Path:
     return inside_root(group["folder"]) if group.get("folder") else shows_root() / "_Digests"
 
 
+def tag_problems(tags: list[str]) -> str:
+    """Why these tags would stop a digest's note being saved (the check a note is saved by), or ""."""
+    import notecheck
+    import podnote
+    if len(set(tags)) != len(tags):
+        return "a tag given twice"
+    if any(not notecheck.TAG.fullmatch(tag) for tag in tags):
+        return "not a tag: " + ", ".join(tag for tag in tags if not notecheck.TAG.fullmatch(tag))
+    sample = f'---\norigin: agent\ncreated: "2026-01-01T00:00:00Z"\nupdated: "2026-01-01T00:00:00Z"\ntags: {json.dumps(tags)}\n---\nx\n'
+    return ", ".join(problem for problem in podnote.validate(sample, episode=False) if "tag" in problem)
+
+
 def change_group(name: str, shows: str | None, settings: dict) -> str:
     """Make or change a group: the settings given (None: as it is; "": none), and the shows put in it. All of
     it is checked before any is saved."""
@@ -633,6 +645,10 @@ def change_group(name: str, shows: str | None, settings: dict) -> str:
             changes[field] = inside_root(changes[field]).relative_to(ROOT).as_posix()
     if "tags" in changes:
         changes["tags"] = [tag.strip() for tag in changes["tags"].split(",") if tag.strip()]
+        bad = tag_problems(changes["tags"])
+        if bad:
+            raise SystemExit(f"these tags cannot go on a note ({bad}); use lowercase words joined by hyphens, "
+                             "each once, from the notes folder's tag list when it has one")
     for field in ("days", "skip"):
         if field in changes:
             changes[field] = weekdays(changes[field])

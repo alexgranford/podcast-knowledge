@@ -447,7 +447,7 @@ def background(answer: str, count: int, group: dict) -> tuple[list[dict | None],
             made = explain.explain(ask, [f"{plain(title)}\n\n{re.sub(r'(?m)^> ', '', CITED.sub('', text)).strip()}" for title, text in themes],
                                    folder, group.get("reader", ""))
         return made, "" if any(made) else "no article explained these themes"
-    except Exception as error:                   # the digest goes out without them
+    except (Exception, SystemExit) as error:     # the digest goes out without them (SystemExit: folder outside the notes folder)
         print(f"no explanations ({type(error).__name__})", file=sys.stderr)
         return none, "the local model could not write them this time"
 
@@ -556,8 +556,8 @@ def digest_note(answer: str, model: str, episodes: list[dict], boxes: list[dict 
         return linked(re.sub(r"__|`|==", "", text), link)
 
     now = notes.utc_now()
-    lines = ["---", "origin: agent", f"model: {model}", f'created: "{created or now}"', f'updated: "{now}"',
-             *([f"tags: [{', '.join(group['tags'])}]"] if group.get("tags") else []),
+    lines = ["---", "origin: agent", f"model: {model if re.fullmatch(r'[\w.@/+-]+', model) else json.dumps(model)}", f'created: "{created or now}"', f'updated: "{now}"',
+             *([f"tags: {json.dumps(group['tags'])}"] if group.get("tags") else []),
              f"digest: {json.dumps(group['name'], ensure_ascii=False)}", f'covers_to: "{notes.utc(until)}"',
              f"shows: {json.dumps(list(dict.fromkeys(names)), ensure_ascii=False)}", "---",
              f"# {heading(group, until)}", ""]
@@ -655,8 +655,8 @@ def compose(person: str, group: str, slot: str) -> dict:
         path = note_path(made, until)
         save_note(path, digest_note(answer, model, chosen, boxes, why_none, made, until, held))
         messages = headlines(answer, chosen, made, until, path)
-    except (DigestError, OSError, ValueError) as error:          # the digest is not lost: all of it goes to the chat
-        print(f"the digest's note was not saved ({error if isinstance(error, DigestError) else type(error).__name__})", file=sys.stderr)
+    except (DigestError, OSError, ValueError, SystemExit) as error:   # the digest is not lost: all of it goes to the chat
+        print(f"the digest's note was not saved ({error if isinstance(error, (DigestError, SystemExit)) else type(error).__name__})", file=sys.stderr)
         messages = render(answer, chosen, made, until, held)
         messages[-1] += "\n\n⚠️ The note could not be saved, so the whole digest is here."
     return {"episodes": [item["episode"] for item in chosen], "messages": messages}

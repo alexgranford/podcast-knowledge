@@ -135,3 +135,20 @@ class NamingTests(unittest.TestCase):
             "Harbour Live - Tide tables, shipping forecasts (sea areas), lighthouses"))
         self.assertEqual("Make-Do", podshows.folder_name("Make-Do"))
         self.assertLessEqual(len(podshows.folder_name("word " * 30)), 60)
+
+
+# ---- independent review, 19 Dec 2026 ----
+
+def test_review_bad_group_tags_refused_and_good_ones_quoted(tmp_path, monkeypatch):
+    import podshows
+    for bad in ("my tag", "a:b", "#x", "a]b", "x, x"):
+        assert podshows.tag_problems([t.strip() for t in bad.split(",")])
+    assert "unregistered_tag" in podshows.tag_problems(["not-in-the-tag-list"])   # the folder's tag list applies
+    import podnote
+    monkeypatch.setattr(podnote, "validate", lambda text, episode=True: [])
+    assert podshows.tag_problems(["insurance", "ai-news"]) == ""
+
+
+def test_review_export_lines_in_env():
+    import settings
+    assert settings.parse("export PODNOTE_X=1\nPODNOTE_Y=2") == {"PODNOTE_X": "1", "PODNOTE_Y": "2"}

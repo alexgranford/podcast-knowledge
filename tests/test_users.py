@@ -615,3 +615,21 @@ def test_two_processes_opening_a_new_store_at_once_both_succeed(tmp_path):
                 for _ in range(3)]
         errors = [run.communicate(timeout=60)[1] for run in runs]
         assert all(run.returncode == 0 for run in runs), errors
+
+
+def test_review_one_person_s_parts_go_out_in_order(people):
+    import store
+    with store.transaction() as db:
+        for part in ("part 1", "part 2", "part 3"):
+            store.send_later(db, "robin", part)
+        store.send_later(db, "jo", "other person")
+    calls = iter([False, True, True, True, True, True])
+    with mock.patch.object(notify, "send", side_effect=lambda *a, **k: next(calls)):
+        podqueue.deliver()                       # part 1 fails: parts 2 and 3 wait for it; jo's goes out
+    assert [row["state"] for row in outbox()] == ["pending", "pending", "pending", "sent"]
+    with store.transaction() as db:
+        db.execute("UPDATE outbox SET next_try = '2000-01-01T00:00:00Z' WHERE state = 'pending'")
+    with mock.patch.object(notify, "send", return_value=True):
+        notify.sent.clear()
+        assert podqueue.deliver() == 3
+    assert {row["state"] for row in outbox()} == {"sent"}
