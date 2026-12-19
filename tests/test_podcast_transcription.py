@@ -465,6 +465,31 @@ class ReviewSpeechlessWindowTests(unittest.TestCase):
             with self.assertRaisesRegex(TranscriptionError, "no speech"):     # a transcription error, not a contract crash
                 fixture.runner().run_all()
 
+    def test_a_window_without_speech_is_never_sent_to_the_speech_model(self):
+        if not __import__("shutil").which("ffmpeg"):
+            self.skipTest("ffmpeg is needed")
+        fixture_class = type("Fixture", (TranscriptionFixture,), {"__unittest_skip__": False, "runTest": lambda self: None})
+        fixture = fixture_class()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        original = fixture.fake_vad
+
+        def silent(audio, model, policy, output):
+            body = original(audio, model, policy, output)
+            body["speech_intervals_ms"] = []
+            atomic_json(output, body)
+            return body
+
+        def looping(*args, **kwargs):
+            raise AssertionError("the speech model must not be asked about a window without speech")
+        fixture.fake_vad, fixture.fake_asr = silent, looping
+        from unittest import mock
+        from podcast_transcription import TranscriptionError
+        with mock.patch.object(TranscriptionRunner, "validate_runtime", lambda self: {}):
+            with self.assertRaisesRegex(TranscriptionError, "no speech"):
+                fixture.runner().run_all()
+        self.assertEqual(0, fixture.asr_calls)
+
     def test_made_up_segments_over_music_do_not_fail_the_window(self):
         from podcast_asr import validate_asr_window
         window = {"sequence": 3, "start_ms": 0, "end_ms": 5000, "duration_ms": 5000, "speech_segments_ms": [], "end_boundary": None}

@@ -921,8 +921,8 @@ def verify(path: Path, model=None) -> tuple[int, int]:
                 wrong = names[key][0]
                 body, n = re.subn(rf"\b{re.escape(wrong)}\b", lambda _: correct, body)
                 front = re.sub(rf"(?m)^((?:hosts|guests):.*)$",
-                               lambda m: re.sub(rf"\b{re.escape(wrong)}\b", correct, m.group(1)), front)
-                front = re.sub(rf"(?m)^(\s*-\s+){re.escape(wrong)}\s*$", rf"\g<1>{correct}", front)
+                               lambda m: re.sub(rf"\b{re.escape(wrong)}\b", lambda _: correct, m.group(1)), front)
+                front = re.sub(rf"(?m)^(\s*-\s+){re.escape(wrong)}\s*$", lambda m: m.group(1) + correct, front)
                 if n:
                     changes.append(f"{wrong} → {correct} (name)")
 
