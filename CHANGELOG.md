@@ -8,19 +8,18 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 - **A group's tags are checked when they are set.** `group <name> --tags` refuses a tag the digest's note could not carry (spelling, a tag given twice, one missing from the notes folder's tag list). Before, a bad tag was saved and every digest of that group then failed to save its note, falling back to the chat.
 - **A digest folder or knowledge folder that has moved outside the notes folder no longer stops the digest.** The explanations are left out, or the whole digest goes to the chat, as the manual says; before, the digest was tried again and given up.
-- **One person's messages go out in the order they were queued.** When a send failed, later parts of a digest could arrive before the earlier part.
+- **One person's messages go out in the order they were queued.** When a send failed, later parts of a digest could arrive before the earlier part. A message held for a later time (a digest kept for the group's next day) does not hold up the others.
 - **`.env` lines written as `export NAME=value` are read.**
 - **A second validation pass keeps the References.** Running `podverify.py` again on a verified note (by hand, or after the job's files were cleared) dropped its quotes and its books table; it now reads the layout it wrote.
 - **Cantonese (`yue`) and Filipino (`fil`) notes pass the note check.** Three-letter language codes are allowed. A notes folder with its own podcast profile must allow them too (`"pattern": "[a-z]{2,3}"`).
-- A message held for a later time (a digest kept for the group's next day) no longer holds up that person's other messages.
 - A model's name correction is never read as a substitution pattern.
 - A model name that YAML would misread is quoted in the digest note's front matter.
 - **A note is never finished from themes made while a part was missing.** When one part's model call failed, the themes and summary made from the incomplete notes were cached, and the retry then wrote a "complete" note without that part. They are now cached only from complete parts.
 - **Re-making a note already in the library is the admin's.** A member's `podqueue.py add <link> --force` still makes the other source's copy of an episode, but no longer overwrites an existing note.
 - **A second validation pass keeps a linked idea's title whole** ("Agency (philosophy)" stayed one title), and a quote with a " - " inside it keeps its speaker.
-- Names-file rules tagged with a three-letter language code (`[yue]`) are read; a fix's text is never read as a substitution pattern; a rewritten note keeps its file permissions; the install check covers every module the monitor uses; a damaged verification retry entry no longer stops `podstatus`.
+- Names-file rules tagged with a three-letter language code (`[yue]`) are read; a fix's text is never read as a substitution pattern; a rewritten note keeps its file permissions; the install check covers the modules the monitor loads; a damaged verification retry entry no longer stops `podstatus`.
 - **An episode ending in a few minutes of music or silence is transcribed** (when speech detection finds no speech there). A window with no speech in it (most often the last) failed the episode for good; it is now left out of the transcript and never sent to the speech model. An episode with no speech anywhere stops with a clear message.
-- **A model server that fails mid-transcription is retried later**, as the manual says (a dropped connection, a server error, busy), resuming where it stopped: before, the episode was given up at once. When the same part has failed on both its tries, the failure is final, as before, rather than transcribing the whole episode again.
+- **A model server that fails mid-transcription is retried later**, as the manual says (a dropped connection, a server error, busy), resuming where it stopped. Once the same part has failed on both its tries, the failure is final rather than a later try transcribing the whole episode again (before, a server that stayed down could set that off).
 - **YouTube refusing the stream again after a fresh link is retried later**, as the manual says (an outdated yt-dlp looks like this).
 - **A quote's own dashes are kept.** A quote with " - " inside is no longer cut short or dropped as too short when the note is made, and a quote with no speaker is never split.
 

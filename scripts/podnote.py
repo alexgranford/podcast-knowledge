@@ -127,6 +127,29 @@ def asr_blocked(state_job: str) -> bool:
         store.close()
 
 
+ASR_RECORD: tuple[str, Path] | None = None          # (transcription record, job folder) of this run, once known
+
+
+def given_up() -> bool:
+    """Has this run's transcription record given up with windows already kept? A later try would then only
+    transcribe the whole episode again, so the failure is final."""
+    if not ASR_RECORD:
+        return False
+    try:
+        return any((ASR_RECORD[1] / "asr" / "accepted").glob("*.json")) and asr_blocked(ASR_RECORD[0])
+    except Exception:
+        return False
+
+
+def verdict(retry: bool) -> None:
+    """The RETRY line: "no" (final, honoured by the queue before its own retry rules) once the record gave up
+    with work kept, else "later" when a later try may work."""
+    if given_up():
+        results.emit("RETRY", "no")
+    elif retry:
+        results.emit("RETRY", "later")
+
+
 def asr_known(state_job: str) -> bool:
     """Does the transcription ledger already hold this record?"""
     from podcast_state import NotFound, PodcastStore
@@ -242,6 +265,8 @@ def front_half(url: str, retranscribe: bool = False, twin_check: bool = False, l
         log("transcript already on disk; skipping download and ASR")
         return root
     state_job = state_marker.read_text(encoding="utf-8").strip() if state_marker.is_file() else job_id
+    global ASR_RECORD
+    ASR_RECORD = (state_job, root)
     identity = f"{ref.source}:{ref.episode}" + (state_job[len(job_id):].replace("-asr-", "#asr-", 1) if state_job != job_id else "")
     audio = root / "source" / "episode-audio"
     if not audio.is_file():
@@ -1189,28 +1214,26 @@ def main() -> int:
         return run(args)
     except Stop as error:
         results.emit("STOPPED", f"{error}")
-        if error.retry:
-            results.emit("RETRY", "later")
+        verdict(error.retry)
         return 1
     except RuntimeError as error:          # transcription, state kernel and model-server errors
         results.emit("STOPPED", f"{error}")
-        if getattr(error, "retryable", False):          # the model server failed or was busy: a later try may work
-            results.emit("RETRY", "later")
+        verdict(getattr(error, "retryable", False))     # the model server failed or was busy: a later try may work
         return 1
     except KeyboardInterrupt:
         results.emit("STOPPED", "interrupted")
         return 1
     except requests.exceptions.RequestException as error:
         results.emit("STOPPED", f"model server or network unreachable: {error}")
-        results.emit("RETRY", "later")
+        verdict(True)
         return 1
     except OSError as error:
         results.emit("STOPPED", f"{error}")
-        if isinstance(error, (ConnectionError, TimeoutError)):   # the network, not the disk
-            results.emit("RETRY", "later")
+        verdict(isinstance(error, (ConnectionError, TimeoutError)))   # the network, not the disk
         return 1
     except Exception as error:                      # anything else (a corrupt record): still one result line
         results.emit("STOPPED", f"{type(error).__name__}: {error}"[:300])
+        verdict(False)
         return 1
 
 

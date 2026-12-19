@@ -664,3 +664,30 @@ def test_review_quotes_keep_their_own_dashes():
     assert podnote.split_entry("Cosmos (documentary) — cited by Okafor") == ["Cosmos (documentary)", "cited by Okafor"]
     section = podnote.references_section(['[quote] "Go big - or go home, every single time" — Coach Carter'])
     assert "Go big - or go home" in section
+
+
+def test_review_a_given_up_transcription_is_final_whatever_the_error(people, capsys, tmp_path):
+    import podnote
+    import requests
+    session(people, "telegram", "111", "Jo")
+    people.setattr(sys, "argv", ["podnote.py", "--job-dir", "/nowhere/job"])
+    (tmp_path / "asr" / "accepted").mkdir(parents=True)
+    (tmp_path / "asr" / "accepted" / "w1.json").write_text("{}")
+
+    def stopped_after_transcribing(error):
+        def run(args):
+            podnote.ASR_RECORD = ("record", tmp_path)
+            raise error
+        return run
+    for blocked, expect in ((True, "RETRY: no"), (False, "RETRY: later")):
+        with mock.patch.object(podnote, "asr_blocked", return_value=blocked), \
+                mock.patch.object(podnote, "run", stopped_after_transcribing(requests.exceptions.ConnectionError("down"))):
+            assert podnote.main() == 1
+        assert expect in capsys.readouterr().out
+    podnote.ASR_RECORD = None
+
+
+def test_review_the_queue_honours_a_final_verdict():
+    import podqueue
+    source = Path(podqueue.__file__).read_text(encoding="utf-8")
+    assert 'found.get("RETRY") != "no" and' in source

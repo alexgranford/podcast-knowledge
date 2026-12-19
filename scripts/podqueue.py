@@ -842,7 +842,7 @@ def tick() -> str:
                 entry["last_reason"] = f"{reason}; its work so far is saved, carrying on (run {entry['resumes'] + 1})"
                 store.save_queue(db, queue, state)
                 return ""
-            if (found.get("RETRY") == "later" or RETRYABLE.search(reason)) \
+            if found.get("RETRY") != "no" and (found.get("RETRY") == "later" or RETRYABLE.search(reason)) \
                     and entry.get("attempts", 0) < len(RETRY_HOURS):
                 first = parse_iso(entry.setdefault("first_failure", iso(now())))
                 entry["next_try"] = iso(first + timedelta(hours=RETRY_HOURS[entry.get("attempts", 0)]))

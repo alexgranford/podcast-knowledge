@@ -541,6 +541,25 @@ def wikilink(path: Path, label: str) -> str:
     return f"[[{target}|{re.sub(r'[|#^]', ' ', plain(label))}]]"
 
 
+SAFE_SCALAR = re.compile(r"[A-Za-z0-9_][\w.@/+-]*")
+NUMBER_LIKE = re.compile(r"[\d.+-]+")
+YAML_WORDS = {"null", "true", "false", "yes", "no", "on", "off", "~"}
+
+
+def yaml_scalar(value: str) -> str:
+    """value as a front-matter scalar: as it is when YAML reads it back as that same text, else quoted."""
+    plain = SAFE_SCALAR.fullmatch(value) and not NUMBER_LIKE.fullmatch(value) and value.lower() not in YAML_WORDS
+    return value if plain else json.dumps(value)
+
+
+def where(group: dict) -> str:
+    """The group's digest folder, from the notes folder's root, or why it cannot be used."""
+    try:
+        return podshows.digest_folder(group).relative_to(podshows.ROOT).as_posix()
+    except SystemExit as error:
+        return f"nowhere ({error})"
+
+
 def digest_note(answer: str, model: str, episodes: list[dict], boxes: list[dict | None], why_none: str, group: dict,
                 until: datetime, held: int = 0, created: str = "", sample: bool = False) -> str:
     """The digest as a note: each theme with its summary, its text and links and its explanation, then the episodes."""
@@ -556,7 +575,7 @@ def digest_note(answer: str, model: str, episodes: list[dict], boxes: list[dict 
         return linked(re.sub(r"__|`|==", "", text), link)
 
     now = notes.utc_now()
-    lines = ["---", "origin: agent", f"model: {model if re.fullmatch(r'[A-Za-z0-9_][\w.@/+-]*', model) and not re.fullmatch(r'[\d.+-]+', model) and model.lower() not in ('null', 'true', 'false', 'yes', 'no', 'on', 'off') else json.dumps(model)}", f'created: "{created or now}"', f'updated: "{now}"',
+    lines = ["---", "origin: agent", f"model: {yaml_scalar(model)}", f'created: "{created or now}"', f'updated: "{now}"',
              *([f"tags: [{', '.join(group['tags'])}]"] if group.get("tags") else []),
              f"digest: {json.dumps(group['name'], ensure_ascii=False)}", f'covers_to: "{notes.utc(until)}"',
              f"shows: {json.dumps(list(dict.fromkeys(names)), ensure_ascii=False)}", "---",
@@ -717,7 +736,7 @@ def status() -> str:
                 last = latest_slot(datetime.fromisoformat(again.replace("Z", "+00:00")), made)
                 again = again if last and stamp(last) == entry["slot"] else ""
             lines.append(f"{user.get('name', person)}, {made['name']}: {folders}. {podshows.when(made)}"
-                         + f". Notes in {podshows.digest_folder(made).relative_to(podshows.ROOT).as_posix()}"
+                         + f". Notes in {where(made)}"
                          + (f", explained from {made['knowledge']}" if made.get("knowledge") else "")
                          + f". Last finished: {entry.get('done') or 'none yet'}."
                          + (f" Trying {entry['slot']} again at {again}." if again else ""))
