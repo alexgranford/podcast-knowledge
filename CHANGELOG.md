@@ -2,7 +2,9 @@
 
 Each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [6.5.1] - 2026-12-19
+
+Fixes from an independent review of 6.5.0. No new settings. On upgrade, delete `themes.md` and `summary.md` in any job folder still waiting for a retry: 6.5.0 may have made them from an incomplete transcript.
 
 ### Fixed
 
