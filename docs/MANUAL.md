@@ -32,8 +32,9 @@ scripts/podnote.py "<url>" --force --retranscribe       # transcribe again (the 
 - **What is sent** — each speech window carries the episode's names and nothing else, separated by spaces (`Maya Lindqvist Daniel Okafor Ruth Calder`):
   - the hosts (registry, `names.txt` or the feed), when they look like people: a show or publisher is not a host;
   - people the episode's own credits name;
-  - guests and organisations the show notes name, when the title names them too or the notes do twice.
-- **Left out** — labels, the show and episode titles, the description, links, sponsor copy, chapter headings and a capitalised phrase named once. With no reliable name, the window is sent without context.
+  - guests and organisations the show notes name, when the title names them too or the notes do twice;
+  - last, the show's own short name (6.7): the title before any tagline ("Starlight" for "Starlight: Two Astronomers on the News"), when it is at most three words, so a coined name is spelled as the show spells it. A longer name is ordinary words, and is what a host says first ("Welcome to …"), which the read-back check would take for the context. The show's name is kept even when the registry has learned it as one of its own advertisers (from its self-promotion reads).
+- **Left out** — labels, the episode title, a long show title or its tagline, the description, links, sponsor copy, chapter headings and a capitalised phrase named once. With no reliable name and no short show name, the window is sent without context.
 - **Why names only** — the earlier context (show, hosts, title and description) was read back into the transcript in about a quarter of windows, and each such window took up to three requests.
 - **Effect** — it can fix a rare name's spelling ("Maia" → "Maya"). It can also change a name that was right: a comparison of 10 windows found a few spellings fixed, one made worse, and most text the same as without context.
 - **Read back** — a window whose answer opens with the names word for word, has too few words for its length, or mostly repeats the context is transcribed once more without context.
@@ -42,6 +43,14 @@ scripts/podnote.py "<url>" --force --retranscribe       # transcribe again (the 
   - an answer looping over the names in another order is caught only when it is also too short;
   - another proper name the notes stress (a place, a product, a book) can be included.
 - **Record** — each accepted window keeps `asr_hint`: `sent`, `dropped: <why>`, `none` (no reliable name) or `not sent: <why>` (the ASR profile's model takes no hint), followed by `; looped: cut into N pieces` when the window had to be cut (below). Records from before 6.6 say `used` for `sent`, and from before 6.1 can also hold `used (shorter hint)`.
+
+**Vocabulary check (6.7):**
+
+- **What it is** — an audit, after transcription, of how the transcript spells the names the episode is likely to say. It changes nothing: the transcript, the note and the name rules are untouched, and it never stops an episode. It serves every speech model alike, and matters most for one that takes no names hint.
+- **Glossary** — the names context above, plus candidates too weak to send to the model (a wrong one would steer it) but fair to look for: names the show notes give once, and the title's own capitalised words when the title is in sentence case or the notes capitalise the word too ("Malacca"). Approved spellings — `names.txt` rules (for the episode's language) and the show's registry name fixes — are reported only when the transcript has the right spelling or the known wrong one.
+- **Each name is** `matched` (as spelled; a person by full name or surname), `suspect` (something close in spelling and sound: "Ruth Kalder" for Ruth Calder, "malaria" for Malacca), `matched, with suspects`, `conflict` (a word close to two names) or `not_observed` (perhaps never said: not proof of a dropped word). A suspect is for a person to look at, never a correction. A surname alone counts only when capitalised, and another form of the same word ("India", "Indian") never counts.
+- **Where** — each suspect gives its window, the window's span and a few words around it. Never a finer time: Qwen3-ASR gives one segment per window, and Cohere's segments tile the window whatever was said, so neither says where a word was spoken.
+- **Record** — `asr/vocab-check-v1.json` (summary, each name with its source, status, count and suspects with places, and the glossary's fingerprint); one summary line in the episode's log. `python3 scripts/vocab_check.py <job folder>` prints it for a person. An episode whose transcript was made before 6.7 is checked the next time it passes the transcription step.
 
 **Repetition loops:**
 
@@ -631,7 +640,7 @@ erDiagram
 | --- | --- |
 | `source/resolved-episode-v1.json` | the episode record: source link and id, show, title, `published` and `published_utc`, duration, description, chapters, credits, self-introductions heard, and `language` with `language_source` and `language_hint` |
 | `source/episode-audio` | the audio, only until the transcript is complete |
-| `asr/` | the speech-detection result, the window plan, every window's raw and accepted answer (with its `asr_hint` outcome), and the ordered transcript (`transcript-v1.json`) |
+| `asr/` | the speech-detection result, the window plan, every window's raw and accepted answer (with its `asr_hint` outcome), the ordered transcript (`transcript-v1.json`) and the vocabulary check (`vocab-check-v1.json`, 6.7) |
 | `podnote/<model>/` | each model call's output, with `inputs.sha256` so a changed input sets them aside |
 | `note-record.json` | what made the note: skill version, model, tags and tag suggestions, `language`, `language_slips`, the note's path and hash, problems |
 | `verify-record.json` | what the validation pass saw and decided: inventory, evidence, verdicts, changes, the note's hash |
@@ -797,6 +806,7 @@ scripts/omlx_client.py          model server configuration, auth and ASR health 
 scripts/omlx_text.py            model status and load/unload
 scripts/omlx_request.py         one ASR window -> /v1/audio/transcriptions (run as a subprocess)
 scripts/asr_profiles.py         which speech model an episode gets (per language and show), and how it is asked
+scripts/vocab_check.py          the audit-only vocabulary check of a finished transcript
 scripts/contracts.py            JSON schema validation for the ordered transcript
 scripts/settings.py             loads .env into the environment
 scripts/setup_vad.py            builds the speech-detection runtime and its readiness record

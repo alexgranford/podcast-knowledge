@@ -141,6 +141,8 @@ class TranscriptionIntegrationTests(TranscriptionFixture):
         )
         raw_path = runner.asr_root / "raw" / f"{packet['packet_id']}-{attempt['attempt_id']}.json"
         duration = probe_audio(runner.asr_root / "windows" / "window-0001.wav")["duration_seconds"]
+        import podcast_transcription
+        atomic_json(podcast_transcription.prompts_path(raw_path), {"prompts": []})   # recorded before the request
         atomic_json(raw_path, {
             "model": runner.asr_model,
             "language": "en",
@@ -155,6 +157,75 @@ class TranscriptionIntegrationTests(TranscriptionFixture):
         self.assertEqual(final["status"], "transcript_assembled")
         transcript = json.loads(Path(final["path"]).read_text(encoding="utf-8"))
         self.assertEqual(transcript["chunks"][0]["text"], "Recovered output.")
+
+    def test_a_looped_answer_left_by_a_crash_is_asked_for_again(self) -> None:
+        runner = self.runner()
+        runner.prepare()
+        packet = self.store.list_packets(self.job_id, "transcribing")[0]
+        attempt = self.store.start_attempt(
+            self.job_id, stage="transcribing", operation="transcribe_window", operation_class="asr_window",
+            payload_sha256=packet["payload_sha256"], packet_id=packet["packet_id"], packet_version=1,
+            deterministic=False, generation_started=False, model=runner.asr_model,
+            expected_revision=self.store.get_job(self.job_id)["revision"],
+        )
+        raw_path = runner.asr_root / "raw" / f"{packet['packet_id']}-{attempt['attempt_id']}.json"
+        duration = probe_audio(runner.asr_root / "windows" / "window-0001.wav")["duration_seconds"]
+        atomic_json(raw_path, {"model": runner.asr_model, "language": "en", "text": "no " * 600,
+                               "segments": [{"start": 0.0, "end": duration, "text": "no " * 600}], "finish_reason": "stop"})
+        result = runner.transcribe_next()
+        self.assertEqual(result["status"], "window_accepted")
+        self.assertEqual(self.asr_calls, 1)                                # checked, failed, asked for again
+        self.assertNotIn("no no no", self.accepted_text())
+
+    def test_recovered_failure_checks_the_contexts_that_attempt_recorded(self) -> None:
+        import podcast_transcription
+        window = {"duration_ms": 60000}
+        path = self.root / "answer.json"
+        record = lambda prompts: atomic_json(podcast_transcription.prompts_path(path), {"prompts": prompts})
+        path.write_text("not json")
+        record([])
+        self.assertIn("unreadable", podcast_transcription.recovered_failure(path, window))
+        talk = " ".join(f"word{n}" for n in range(80))
+        atomic_json(path, {"text": "Rowan Mae Ellis Arthur and then the talk " + talk})
+        record(["Rowan Mae Ellis Arthur"])                       # what was sent before the crash
+        self.assertIn("reads the hint out", podcast_transcription.recovered_failure(path, window))
+        record([])
+        self.assertEqual("", podcast_transcription.recovered_failure(path, window))
+        podcast_transcription.prompts_path(path).unlink()      # begun before 6.7: what was sent is unknown
+        self.assertIn("not recorded", podcast_transcription.recovered_failure(path, window))
+        atomic_json(path, {"text": "", "finish_reason": "no_speech"})
+        self.assertEqual("", podcast_transcription.recovered_failure(path, window))
+
+    def test_a_crashed_attempt_is_judged_by_its_own_context_not_todays(self) -> None:
+        """Begun with one names context, resumed by a runner with another: the echo of the first is caught."""
+        import podcast_transcription
+        runner = self.runner()
+        runner.prepare()
+        packet = self.store.list_packets(self.job_id, "transcribing")[0]
+        attempt = self.store.start_attempt(
+            self.job_id, stage="transcribing", operation="transcribe_window", operation_class="asr_window",
+            payload_sha256=packet["payload_sha256"], packet_id=packet["packet_id"], packet_version=1,
+            deterministic=False, generation_started=False, model=runner.asr_model,
+            expected_revision=self.store.get_job(self.job_id)["revision"],
+        )
+        raw_path = runner.asr_root / "raw" / f"{packet['packet_id']}-{attempt['attempt_id']}.json"
+        duration = probe_audio(runner.asr_root / "windows" / "window-0001.wav")["duration_seconds"]
+        atomic_json(podcast_transcription.prompts_path(raw_path), {"prompts": ["Maya Lindqvist Daniel Okafor"]})
+        text = "Maya Lindqvist Daniel Okafor " + " ".join(f"word{n}" for n in range(200))
+        atomic_json(raw_path, {"model": runner.asr_model, "language": "en", "text": text,
+                               "segments": [{"start": 0.0, "end": duration, "text": text}], "finish_reason": "stop"})
+        runner.asr_prompts = ["Maya Lindqvist Daniel Okafor Tidewatch"]                 # today's context
+        runner.request_runner = lambda audio, out, model, base, prompt=None, **_: self.fake_asr(audio, out, model, base)
+        result = runner.transcribe_next()
+        self.assertEqual("window_accepted", result["status"])
+        self.assertGreaterEqual(self.asr_calls, 1)                                       # asked again
+        self.assertNotIn("Maya Lindqvist Daniel Okafor word0", self.accepted_text())
+        starts = self.store.connection.execute(
+            "select count(*) from attempts where operation = 'transcribe_window' and kind = 'start'").fetchone()[0]
+        self.assertEqual(1, starts)                         # within the same attempt: none counts towards the ceiling
+
+    def accepted_text(self) -> str:
+        return json.loads(next((self.root / "job" / "asr" / "accepted").glob("*.json")).read_text(encoding="utf-8"))["text"]
 
     def test_incomplete_window_coverage_blocks_and_preserves_raw_evidence(self) -> None:
         def incomplete_asr(window_audio: Path, raw_output: Path, model: str, base_url: str | None) -> dict:

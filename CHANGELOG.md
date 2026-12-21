@@ -2,6 +2,20 @@
 
 Each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [6.7.0] - 2026-12-21
+
+### Added
+
+- **Vocabulary check (audit only).** After transcription, `asr/vocab-check-v1.json` reports how the transcript spells the names the episode is likely to say: `matched`, `suspect` (close in spelling and sound), `conflict` (close to two names) or `not_observed`, with where each suspect is. Its glossary is the names context, plus names the show notes give once and the title's proper nouns, plus approved spellings from `names.txt` and the show's name fixes. It changes nothing and never stops an episode. `scripts/vocab_check.py <job folder>` prints it.
+
+### Changed
+
+- **The names context ends with the show's own short name** (the title before any tagline, at most three words), so a coined name such as a show's own is spelled as the show spells it. It is kept even when the registry has learned it as one of the show's advertisers. A show with no reliable names now gets a context of its name alone, so a window with little speech may be asked twice (the read-back check's "too few words"), as named shows' windows already were.
+
+### Fixed
+
+- **An answer left on disk by a crash is checked before it is kept.** The speech model's answer is written before the loop and read-back checks run; an interrupted attempt's answer was accepted unchecked. Now it is checked against the context that answer was asked with (recorded before each request, `raw/*.prompts.json`), and one that fails, or whose context was not recorded (an attempt begun before 6.7), is asked for again within the same attempt, so it never uses up the window's attempts.
+
 ## [6.6.0] - 2026-12-21
 
 ### Added

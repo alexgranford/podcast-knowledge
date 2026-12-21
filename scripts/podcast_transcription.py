@@ -239,6 +239,32 @@ def hint_failure(raw: dict[str, Any], window: dict[str, Any], hint: str) -> str:
     return ""
 
 
+def prompts_path(raw_path: Path) -> Path:
+    """Where an attempt records, before each request, the context the answer about to be written is asked
+    with ([] for none; a pieced answer is asked without), so a crash leaves the record that matches (6.7)."""
+    return raw_path.with_name(raw_path.stem + ".prompts.json")
+
+
+def recovered_failure(raw_path: Path, window: dict[str, Any]) -> str:
+    """Why an answer found on disk after an interrupted attempt cannot be kept ("" when it can): the loop
+    check, and the read-back checks for the context that answer was asked with. An attempt that
+    recorded none (begun before 6.7), or an unreadable answer, is asked for again: what produced it is
+    not known."""
+    try:
+        raw = json.loads(raw_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return f"unreadable: {error}"
+    if not isinstance(raw, dict):
+        return "not an answer"
+    if raw.get("finish_reason") == "no_speech":
+        return ""
+    try:
+        prompts = json.loads(prompts_path(raw_path).read_text(encoding="utf-8"))["prompts"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "the contexts the attempt sent were not recorded"
+    return loop_failure(raw) or next((p for p in (hint_failure(raw, window, str(prompt)) for prompt in prompts) if p), "")
+
+
 class TranscriptionRunner:
     def __init__(self, store: PodcastStore, job_id: str, audio_path: str | Path,
                  job_root: str | Path, *, window_policy_path: str | Path = DEFAULT_WINDOW_POLICY,
@@ -532,6 +558,7 @@ class TranscriptionRunner:
         context and its answer passed the checks, which does not prove the model acted on it."""
         problems = []
         for index, prompt in enumerate(self.asr_prompts):
+            atomic_json(prompts_path(raw_path), {"prompts": [prompt]})       # what the answer on disk was asked with
             raw = self.request_runner(window_audio, raw_path, self.asr_model, base_url, prompt=prompt,
                                       **self.asr_language, **self.asr_extra)
             problem = loop_failure(raw) or hint_failure(raw, window, prompt)
@@ -541,6 +568,7 @@ class TranscriptionRunner:
             raw_path.unlink(missing_ok=True)
         status = (f"dropped: {'; '.join(problems)}" if problems else
                   f"not sent: {self.hint_note}" if self.hint_note else "none")
+        atomic_json(prompts_path(raw_path), {"prompts": []})                 # from here on, answers without one
         raw = self.request_runner(window_audio, raw_path, self.asr_model, base_url, **self.asr_language, **self.asr_extra)
         if not loop_failure(raw):
             return raw, status
@@ -598,6 +626,7 @@ class TranscriptionRunner:
         ]
         if len(open_attempts) > 1:
             raise TranscriptionError(f"Multiple open ASR attempts for {packet_id}")
+        reused = None
         if open_attempts:
             attempt = open_attempts[0]
             raw_path = self.asr_root / "raw" / f"{packet_id}-{attempt['attempt_id']}.json"
@@ -607,6 +636,15 @@ class TranscriptionRunner:
                     diagnostic=f"Open ASR attempt for {packet_id} had no durable output", retryable=True,
                     expected_revision=self.store.get_job(self.job_id)["revision"],
                 )
+                open_attempts = []
+            elif problem := recovered_failure(raw_path, window):
+                # The request writes its answer before the loop and read-back checks run, so an answer left by
+                # a crash may never have been checked: it is checked now, and one that fails is asked for again
+                # within the same attempt (it is no failed attempt: it never counts towards the ceiling).
+                print(f"answer left by an interrupted attempt for {packet_id} fails the checks ({problem}); asking again",
+                      file=sys.stderr)
+                raw_path.unlink(missing_ok=True)
+                reused = attempt
                 open_attempts = []
         # A window in which VAD found no speech (an outro, silence) is never sent to the speech model: its answer
         # over music could only loop or fail, and would be dropped anyway.
@@ -620,7 +658,7 @@ class TranscriptionRunner:
                 operation=f"transcribe:{packet_id}",
             ) if self.use_model_arbiter else contextlib.nullcontext({"base_url": self.omlx_base_url})
             with slot as settings:
-                attempt = self.store.start_attempt(
+                attempt = reused or self.store.start_attempt(
                     self.job_id, stage="transcribing", operation="transcribe_window", operation_class="asr_window",
                     payload_sha256=packet["payload_sha256"], packet_id=packet_id, packet_version=packet["packet_version"],
                     deterministic=False, generation_started=False, model=self.asr_model,
@@ -628,6 +666,7 @@ class TranscriptionRunner:
                 )
                 raw_path = self.asr_root / "raw" / f"{packet_id}-{attempt['attempt_id']}.json"
                 raw_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_json(prompts_path(raw_path), {"prompts": self.asr_prompts[:1]})   # updated before each request
                 started = time.monotonic()
                 try:
                     if silent:

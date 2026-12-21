@@ -265,6 +265,8 @@ def front_half(url: str, retranscribe: bool = False, twin_check: bool = False, l
         log(f"earlier transcript and model output set aside in {backup.name}; transcribing again")
     elif transcript.is_file():
         log("transcript already on disk; skipping download and ASR")
+        if not (root / "asr" / "vocab-check-v1.json").is_file():
+            vocabulary_check(root, metadata, spoken)
         return root
     profile = asr_profile(root, metadata, spoken)
     state_job = state_marker.read_text(encoding="utf-8").strip() if state_marker.is_file() else job_id
@@ -308,7 +310,33 @@ def front_half(url: str, retranscribe: bool = False, twin_check: bool = False, l
         atomic_write(transcript, produced.read_text(encoding="utf-8"))
     if freed := drop_audio(root):
         log(f"transcript complete; audio deleted ({freed / 1e6:.0f} MB)")
+    vocabulary_check(root, metadata, spoken)
     return root
+
+
+def vocabulary_check(root: Path, metadata: dict, language: str) -> dict | None:
+    """The audit-only vocabulary check (vocab_check.py) of the finished transcript, written to
+    asr/vocab-check-v1.json and summarised in the log. It changes nothing and never stops the episode:
+    a failure is logged and the episode goes on."""
+    try:
+        import vocab_check
+        transcript = json.loads((root / "asr" / "transcript-v1.json").read_text(encoding="utf-8"))
+        entry = podshows.show_for(show_key(metadata)[0])
+        if language in UNSPACED:
+            log(f"vocabulary check skipped: {language} is written without spaces between words")
+            return None
+        names = vocabulary_names(metadata)
+        show = str(metadata.get("show") or "")
+        people = {n for n, source in names if source in ("show notes", "notes, once") and podshows.looks_like_person(n, show)}
+        terms = vocab_check.glossary_terms(names, name_rules(language), (entry or {}).get("fixes"), people)
+        report = vocab_check.check(transcript.get("chunks") or [], terms, vocab_check.places_for(root),
+                                   str(transcript.get("model") or ""))
+        atomic_write(root / "asr" / vocab_check.REPORT, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+        log(vocab_check.report_lines(report)[0])
+        return report
+    except Exception as error:                     # an audit must never cost the episode
+        log(f"vocabulary check skipped: {type(error).__name__}: {error}")
+        return None
 
 
 def asr_profile(root: Path, metadata: dict, spoken: str):
@@ -823,16 +851,20 @@ def guest_like(name: str, ordinary: set[str], show: str) -> bool:
             and name.lower() not in show.lower() and show.lower() not in name.lower())
 
 
-def asr_names(metadata: dict) -> str:
-    """Context for the ASR model, so it spells this episode's people right ("Maya", not "Maia"): their
-    names, separated by spaces, and nothing else ("Maya Lindqvist Daniel Okafor Ruth Calder").
+def episode_names(metadata: dict) -> list[tuple[str, str]]:
+    """The names this episode is likely to say, each with where it came from (host, credit, show notes,
+    show), in the order the ASR context gives them: the context for the ASR model, so it spells this
+    episode's people right ("Maya", not "Maia"), and the glossary of the vocabulary check.
     - Hosts: the registry's (else names.txt or the feed), when they look like people: a feed author that is
       the show or its publisher is not a host.
     - People the episode's own credits name.
     - Guests and organisations the show notes name, when the title names them too or the notes do twice;
       a capitalised phrase named once is as likely a chapter title, and is left out.
-    "" when no name is reliable: then the window is sent without context. Qwen3-ASR read the earlier
-    context (show, hosts, title and description) back into the transcript in a quarter of windows."""
+    - Last, the show's own short name (short_show_name), after the people so the echo check still looks
+      at names first.
+    Empty when no name is reliable and the show has no short name: then the window is sent without context.
+    Qwen3-ASR read the earlier context (show, hosts, title and description) back into the transcript in
+    a quarter of windows."""
     import unicodedata
     plain = lambda text: INVISIBLE.sub("", unicodedata.normalize("NFC", str(text or "")))   # one spelling of each name
     show, title, raw = plain(metadata.get("show")), plain(metadata.get("episode")), plain(metadata.get("episode_description"))
@@ -851,12 +883,81 @@ def asr_names(metadata: dict) -> str:
     named = [n for n in candidates if said(n, tidy_title)]                    # the title's guests first
     guests = [tidy_name(n) for n in named + [n for n in candidates if n not in named and said(n, own) >= 2]
               if guest_like(n, ordinary, show)]
-    found: list[str] = []
-    for name in hosts + credited + guests:
-        if (name and name.casefold() not in {n.casefold() for n in found}
-                and not any(brand.lower() in name.lower() for brand in sponsors)):
-            found.append(name)
-    return " ".join(found)
+    found: dict[str, tuple[str, str]] = {}
+    for name, source in [(h, "host") for h in hosts] + [(c, "credit") for c in credited] + [(g, "show notes") for g in guests]:
+        if name and name.casefold() not in found and not any(brand.lower() in name.lower() for brand in sponsors):
+            found[name.casefold()] = (name, source)
+    short = short_show_name(show)            # last, and never taken for its own sponsor (a registry learns the
+    if short:                                # show's name as an advertiser from its self-promotion reads)
+        found.pop(short.casefold(), None)
+        found[short.casefold()] = (short, "show")
+    return list(found.values())
+
+
+def vocabulary_names(metadata: dict) -> list[tuple[str, str]]:
+    """The vocabulary check's glossary: the ASR context's names (episode_names), and the weaker candidates
+    the context leaves out because a wrong one would steer the model, which costs nothing in a report:
+    names the show notes give only once ("notes, once"), and the title's own capitalised words
+    ("Malacca" in "Is the US Malacca strategy working?"), not its first word, not short, and not a word
+    the title or notes also use in lower case."""
+    import unicodedata
+    plain = lambda text: INVISIBLE.sub("", unicodedata.normalize("NFC", str(text or "")))
+    show, title, raw = plain(metadata.get("show")), plain(metadata.get("episode")), plain(metadata.get("episode_description"))
+    entry = podshows.show_for(show_key(metadata)[0])
+    sponsors = sponsors_in(raw) + podshows.active_advertisers(entry, metadata.get("published") or "")
+    notes = CHAPTER.sub(" ", clean_description(raw, limit=1500, drop=sponsors))
+    ordinary = {w.lower() for w in re.findall(r"\w+", f"{title} {notes}") if w.islower()}
+    names = episode_names(metadata)
+    known = {n.casefold() for n, _ in names}
+    role = lambda run: " ".join(run.split()[1:]) if re.match(r"\S+-[a-z]+-", run) else run   # "Editor-in-chief Ann Lee"
+    extra = [(tidy_name(role(n)), "notes, once") for n in dict.fromkeys(name_runs(notes)) if guest_like(n, ordinary, show)]
+    title_words = re.findall(r"[\w’'-]+", title)
+    long_words = [w for w in title_words[1:] if len(w) >= 4]
+    lower = sum(w[:1].islower() for w in long_words)
+    sentence_case = lower >= 1 and lower >= len(long_words) - lower        # "What happened in Malacca?", not
+                                                                           # "The Psychological Trick That Explains"
+    in_notes = {w for w in re.findall(r"(?<=[\w,;] )[^\W\d_][\w’'-]*", notes) if w[:1].isupper()}  # mid-sentence
+    extra += [(w, "title") for w in title_words[1:]
+              if len(w) >= 4 and w[:1].isupper() and not w.isupper() and w.lower() not in ordinary
+              and w.lower() not in show.lower() and (sentence_case or w in in_notes)
+              and str(metadata.get("language") or "en") not in NOUNS_CAPITALISED]
+    for name, source in extra:
+        if name and name.casefold() not in known and not any(brand.lower() in name.lower() for brand in sponsors) \
+                and not any(name.casefold() in k for k in known):
+            known.add(name.casefold())
+            names.append((name, source))
+    return names
+
+
+def asr_names(metadata: dict) -> str:
+    """The ASR context (see episode_names): the episode's names, separated by spaces, and nothing else
+    ("Maya Lindqvist Daniel Okafor Ruth Calder Starlight")."""
+    return " ".join(name for name, _ in episode_names(metadata))
+
+
+SHOW_TAGLINE = re.compile(r"\s*(?::|\||\s[-–—]\s|\(|：|｜|（|—|--)")       # "Starlight: Two Astronomers", "X | Y", "X - Y", "X (Podcast)"
+SHOW_NAME_WORDS = 3
+UNSPACED = {"ja", "zh", "yue", "th", "lo", "km", "my"}   # no spaces between words: the vocabulary check's word
+                                                        # matching does not apply
+NOUNS_CAPITALISED = {"de", "lb"}                        # every noun capitalised: a title's capitals are not names
+
+
+def short_show_name(show: str) -> str:
+    """The show's own name for the ASR context, so a coined name is spelled as the show spells it
+    ("PODnomics", not "economics"): the title before any tagline, and only when it is at most
+    three words. A longer name is ordinary words the model already spells, and is the kind a host says
+    first ("Welcome to The Rest Is Politics"), which the echo check would take for the context read out.
+    "" when there is no usable name."""
+    import unicodedata
+    name = " ".join(INVISIBLE.sub("", unicodedata.normalize("NFC", str(show or ""))).split())
+    if re.match(r"(?i)\s*(?:https?:|www\.)", name):
+        return ""
+    name = SHOW_TAGLINE.split(name, 1)[0].strip(" \t\"'“”‘’«»[]{},;.")
+    if (not name or len(name.split()) > SHOW_NAME_WORDS or max(len(w) for w in name.split()) > 24   # unspaced
+            or re.search(r"(?i)https?:|www\.", name)
+            or re.search(r"[@#/\\<>*_`=|~]", name)):
+        return ""
+    return name
 
 
 def work_dir(root: Path) -> Path:
