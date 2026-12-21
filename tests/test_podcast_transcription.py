@@ -141,6 +141,8 @@ class TranscriptionIntegrationTests(TranscriptionFixture):
         )
         raw_path = runner.asr_root / "raw" / f"{packet['packet_id']}-{attempt['attempt_id']}.json"
         duration = probe_audio(runner.asr_root / "windows" / "window-0001.wav")["duration_seconds"]
+        import podcast_transcription
+        atomic_json(podcast_transcription.prompts_path(raw_path), {"prompts": []})   # recorded before the request
         atomic_json(raw_path, {
             "model": runner.asr_model,
             "language": "en",
@@ -155,6 +157,75 @@ class TranscriptionIntegrationTests(TranscriptionFixture):
         self.assertEqual(final["status"], "transcript_assembled")
         transcript = json.loads(Path(final["path"]).read_text(encoding="utf-8"))
         self.assertEqual(transcript["chunks"][0]["text"], "Recovered output.")
+
+    def test_a_looped_answer_left_by_a_crash_is_asked_for_again(self) -> None:
+        runner = self.runner()
+        runner.prepare()
+        packet = self.store.list_packets(self.job_id, "transcribing")[0]
+        attempt = self.store.start_attempt(
+            self.job_id, stage="transcribing", operation="transcribe_window", operation_class="asr_window",
+            payload_sha256=packet["payload_sha256"], packet_id=packet["packet_id"], packet_version=1,
+            deterministic=False, generation_started=False, model=runner.asr_model,
+            expected_revision=self.store.get_job(self.job_id)["revision"],
+        )
+        raw_path = runner.asr_root / "raw" / f"{packet['packet_id']}-{attempt['attempt_id']}.json"
+        duration = probe_audio(runner.asr_root / "windows" / "window-0001.wav")["duration_seconds"]
+        atomic_json(raw_path, {"model": runner.asr_model, "language": "en", "text": "no " * 600,
+                               "segments": [{"start": 0.0, "end": duration, "text": "no " * 600}], "finish_reason": "stop"})
+        result = runner.transcribe_next()
+        self.assertEqual(result["status"], "window_accepted")
+        self.assertEqual(self.asr_calls, 1)                                # checked, failed, asked for again
+        self.assertNotIn("no no no", self.accepted_text())
+
+    def test_recovered_failure_checks_the_contexts_that_attempt_recorded(self) -> None:
+        import podcast_transcription
+        window = {"duration_ms": 60000}
+        path = self.root / "answer.json"
+        record = lambda prompts: atomic_json(podcast_transcription.prompts_path(path), {"prompts": prompts})
+        path.write_text("not json")
+        record([])
+        self.assertIn("unreadable", podcast_transcription.recovered_failure(path, window))
+        talk = " ".join(f"word{n}" for n in range(80))
+        atomic_json(path, {"text": "Rowan Mae Ellis Arthur and then the talk " + talk})
+        record(["Rowan Mae Ellis Arthur"])                       # what was sent before the crash
+        self.assertIn("reads the hint out", podcast_transcription.recovered_failure(path, window))
+        record([])
+        self.assertEqual("", podcast_transcription.recovered_failure(path, window))
+        podcast_transcription.prompts_path(path).unlink()      # begun before 6.7: what was sent is unknown
+        self.assertIn("not recorded", podcast_transcription.recovered_failure(path, window))
+        atomic_json(path, {"text": "", "finish_reason": "no_speech"})
+        self.assertEqual("", podcast_transcription.recovered_failure(path, window))
+
+    def test_a_crashed_attempt_is_judged_by_its_own_context_not_todays(self) -> None:
+        """Begun with one names context, resumed by a runner with another: the echo of the first is caught."""
+        import podcast_transcription
+        runner = self.runner()
+        runner.prepare()
+        packet = self.store.list_packets(self.job_id, "transcribing")[0]
+        attempt = self.store.start_attempt(
+            self.job_id, stage="transcribing", operation="transcribe_window", operation_class="asr_window",
+            payload_sha256=packet["payload_sha256"], packet_id=packet["packet_id"], packet_version=1,
+            deterministic=False, generation_started=False, model=runner.asr_model,
+            expected_revision=self.store.get_job(self.job_id)["revision"],
+        )
+        raw_path = runner.asr_root / "raw" / f"{packet['packet_id']}-{attempt['attempt_id']}.json"
+        duration = probe_audio(runner.asr_root / "windows" / "window-0001.wav")["duration_seconds"]
+        atomic_json(podcast_transcription.prompts_path(raw_path), {"prompts": ["Maya Lindqvist Daniel Okafor"]})
+        text = "Maya Lindqvist Daniel Okafor " + " ".join(f"word{n}" for n in range(200))
+        atomic_json(raw_path, {"model": runner.asr_model, "language": "en", "text": text,
+                               "segments": [{"start": 0.0, "end": duration, "text": text}], "finish_reason": "stop"})
+        runner.asr_prompts = ["Maya Lindqvist Daniel Okafor Tidewatch"]                 # today's context
+        runner.request_runner = lambda audio, out, model, base, prompt=None, **_: self.fake_asr(audio, out, model, base)
+        result = runner.transcribe_next()
+        self.assertEqual("window_accepted", result["status"])
+        self.assertGreaterEqual(self.asr_calls, 1)                                       # asked again
+        self.assertNotIn("Maya Lindqvist Daniel Okafor word0", self.accepted_text())
+        starts = self.store.connection.execute(
+            "select count(*) from attempts where operation = 'transcribe_window' and kind = 'start'").fetchone()[0]
+        self.assertEqual(1, starts)                         # within the same attempt: none counts towards the ceiling
+
+    def accepted_text(self) -> str:
+        return json.loads(next((self.root / "job" / "asr" / "accepted").glob("*.json")).read_text(encoding="utf-8"))["text"]
 
     def test_incomplete_window_coverage_blocks_and_preserves_raw_evidence(self) -> None:
         def incomplete_asr(window_audio: Path, raw_output: Path, model: str, base_url: str | None) -> dict:
@@ -356,6 +427,95 @@ class LoopTests(TranscriptionFixture):
         self.assertEqual("none; looped: cut into 4 pieces", self.accepted()["asr_hint"])
         self.assertEqual(7, len(self.calls))                               # the window, two halves, four quarters
 
+    def test_too_few_words_for_the_speech_is_asked_for_again_in_pieces(self) -> None:
+        from unittest import mock
+        import podcast_transcription
+        many = " ".join(f"word{n}" for n in range(30))
+        runner = self.runner_with(lambda prompt, duration: "Hello." if duration > 1.5 else many)
+        with mock.patch.object(podcast_transcription, "SHORT_MIN_SPEECH_MS", 500), \
+                mock.patch.object(podcast_transcription, "SHORT_WORDS", 600), \
+                mock.patch.object(podcast_transcription, "LOOP_MIN_MS", 0):
+            self.assertEqual("transcript_assembled", runner.run_all()["status"])
+        hint = self.accepted()["asr_hint"]
+        self.assertTrue(hint.startswith("none; short (1 word for "), hint)
+        self.assertTrue(hint.endswith(": cut into 2 pieces"), hint)
+        self.assertEqual(3, len(self.calls))
+
+    def test_a_piece_still_short_at_the_smallest_size_is_kept_and_counted(self) -> None:
+        from unittest import mock
+        import podcast_transcription
+        runner = self.runner_with(lambda prompt, duration: "Hello.")
+        with mock.patch.object(podcast_transcription, "SHORT_MIN_SPEECH_MS", 300), \
+                mock.patch.object(podcast_transcription, "SHORT_WORDS", 600), \
+                mock.patch.object(podcast_transcription, "LOOP_MIN_MS", 0), \
+                mock.patch.object(podcast_transcription, "LOOP_CUTS", 2):
+            self.assertEqual("transcript_assembled", runner.run_all()["status"])
+        self.assertTrue(self.accepted()["asr_hint"].endswith("; 4 still short"), self.accepted()["asr_hint"])
+        self.assertEqual(7, len(self.calls))                               # the window, two halves, four quarters
+        self.assertEqual("Hello. Hello. Hello. Hello.", self.accepted()["text"])
+
+    def test_a_short_answer_whose_pieces_loop_is_kept_whole(self) -> None:
+        from unittest import mock
+        import podcast_transcription
+        runner = self.runner_with(lambda prompt, duration: "Thanks for listening." if duration > 1.5 else self.LOOP)
+        with mock.patch.object(podcast_transcription, "SHORT_MIN_SPEECH_MS", 500), \
+                mock.patch.object(podcast_transcription, "SHORT_WORDS", 600), \
+                mock.patch.object(podcast_transcription, "LOOP_MIN_MS", 0), \
+                mock.patch.object(podcast_transcription, "LOOP_CUTS", 1):
+            self.assertEqual("transcript_assembled", runner.run_all()["status"])
+        self.assertEqual("Thanks for listening.", self.accepted()["text"])
+        self.assertIn("pieces failed (asr_window_looped), kept whole", self.accepted()["asr_hint"])
+
+    def test_pieces_with_fewer_words_leave_the_answer_whole(self) -> None:
+        from unittest import mock
+        import podcast_transcription
+        runner = self.runner_with(lambda prompt, duration: "Thanks for listening, everyone." if duration > 1.5 else "Hm.")
+        with mock.patch.object(podcast_transcription, "SHORT_MIN_SPEECH_MS", 500), \
+                mock.patch.object(podcast_transcription, "SHORT_WORDS", 600), \
+                mock.patch.object(podcast_transcription, "LOOP_MIN_MS", 0), \
+                mock.patch.object(podcast_transcription, "LOOP_CUTS", 1):
+            runner.run_all()
+        self.assertEqual("Thanks for listening, everyone.", self.accepted()["text"])
+        self.assertIn("pieces had fewer words, kept whole", self.accepted()["asr_hint"])
+
+    def test_a_short_window_too_small_to_cut_is_kept_whole(self) -> None:
+        from unittest import mock
+        import podcast_transcription
+        runner = self.runner_with(lambda prompt, duration: "Thanks.")
+        with mock.patch.object(podcast_transcription, "SHORT_MIN_SPEECH_MS", 500), \
+                mock.patch.object(podcast_transcription, "SHORT_WORDS", 600), \
+                mock.patch.object(podcast_transcription, "LOOP_MIN_MS", 5000):
+            runner.run_all()
+        self.assertIn("too short to cut, kept whole", self.accepted()["asr_hint"])
+        self.assertEqual(1, len(self.calls))
+
+    def test_enough_words_or_too_little_speech_is_never_short(self) -> None:
+        import podcast_transcription as pt
+        window = {"duration_ms": 600000, "speech_segments_ms": [[0, 600000]]}
+        self.assertEqual("", pt.short_failure({"text": " ".join(["w"] * 400)}, window))
+        self.assertEqual("14 words for 10.0 minutes of speech", pt.short_failure({"text": " ".join(["w"] * 14)}, window))
+        self.assertEqual("", pt.short_failure({"text": "Hi."}, {"duration_ms": 600000, "speech_segments_ms": [[0, 20000]]}))
+        self.assertEqual("", pt.short_failure({"text": "", "finish_reason": "no_speech"}, window))
+        self.assertEqual("", pt.short_failure({"text": "你好" * 400}, window))          # 800 characters: 400 words
+        self.assertTrue(pt.short_failure({"text": "你好" * 20}, window))
+        self.assertEqual("1 word for 10.0 minutes of speech", pt.short_failure({"text": "你好 。 ！"}, window))   # marks are no words
+        self.assertEqual("", pt.short_failure({"text": "Hi."}, {"duration_ms": 600000, "speech_segments_ms": [[0, 29999]]}))
+        self.assertTrue(pt.short_failure({"text": "Hi."}, {"duration_ms": 600000, "speech_segments_ms": [[0, 30000]]}))
+        self.assertTrue(pt.short_failure({"text": "Hi.", "segments": []}, {"duration_ms": 600000}))   # no VAD record: the audio
+
+    def test_a_short_answer_left_by_a_crash_is_asked_for_again(self) -> None:
+        import podcast_transcription as pt
+        with tempfile.TemporaryDirectory() as folder:
+            raw = Path(folder) / "a.json"
+            raw.write_text(json.dumps({"text": "Hello."}))
+            pt.prompts_path(raw).write_text(json.dumps({"prompts": []}))
+            window = {"duration_ms": 600000, "speech_segments_ms": [[0, 600000]]}
+            self.assertIn("minutes of speech", pt.recovered_failure(raw, window))
+            pt.prompts_path(raw).write_text(json.dumps({"prompts": [], "pieced": True}))
+            self.assertEqual("", pt.recovered_failure(raw, window))                 # already cut: kept
+            pt.prompts_path(raw).write_text(json.dumps({"prompts": ["Ruth Calder"]}))
+            self.assertIn("minutes of speech", pt.recovered_failure(raw, window))      # hinted: the same check
+
     def test_a_clean_answer_is_never_cut(self) -> None:
         self.runner_with(lambda prompt, duration: "A complete fixture transcript.").run_all()
         self.assertEqual(1, len(self.calls))
@@ -414,12 +574,12 @@ class PureTests(unittest.TestCase):
     """Checks that need neither ffmpeg nor the speech-detection runtime, so they run everywhere."""
 
     def test_hint_failure(self) -> None:
-        window = {"duration_ms": 14 * 60000}
+        window = {"duration_ms": 14 * 60000, "speech_segments_ms": [[0, 14 * 60000]]}
         names = NameHintTests.HINT
         speech = " ".join(f"word{i}" for i in range(2000))
         self.assertEqual("", hint_failure({"text": speech}, window, names))
-        self.assertEqual("14 words for 14.0 minutes", hint_failure({"text": " ".join(["w"] * 14)}, window, names))
-        self.assertEqual("14 words for 14.0 minutes", hint_failure({"text": "Arthur Doyle, Rowan Ellis. " * 3 + "w w"}, window, names))
+        self.assertEqual("14 words for 14.0 minutes of speech", hint_failure({"text": " ".join(["w"] * 14)}, window, names))
+        self.assertEqual("14 words for 14.0 minutes of speech", hint_failure({"text": "Arthur Doyle, Rowan Ellis. " * 3 + "w w"}, window, names))
         # the names read out word for word before the speech, perhaps after a filler word
         self.assertEqual("the transcript reads the hint out", hint_failure({"text": names + " " + speech}, window, names))
         self.assertEqual("the transcript reads the hint out", hint_failure({"text": "Um. " + names + ". " + speech}, window, names))

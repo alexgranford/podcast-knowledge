@@ -490,14 +490,14 @@ class TwinEpisodeTests(TwinFixture):
             audio.parent.mkdir(parents=True, exist_ok=True)
             audio.write_bytes(b"audio")
 
-        for description, expected in ((record["episode_description"], ["Sam Rivers"]), ("A chat about tides.", [""])):
+        for description, expected in ((record["episode_description"], ["Sam Rivers Harbour Talk"]), ("A chat about tides.", ["Harbour Talk"])):
             shutil.rmtree(Path(podnote.CACHE) / "jobs", ignore_errors=True)
             with mock.patch.object(youtube, "resolve", return_value=({**record, "episode_description": description}, credits)), \
                     mock.patch.object(youtube, "fetch_audio", fetch), \
                     mock.patch("podcast_transcription.TranscriptionRunner", Runner), mock.patch("podcast_state.PodcastStore"), \
                     mock.patch.object(podnote, "log"), self.assertRaisesRegex(RuntimeError, "hand-over"):
                 podnote.front_half(f"https://youtu.be/{VIDEO}")
-            self.assertEqual(expected, seen[-1]["asr_prompt"])          # names only, or nothing to send
+            self.assertEqual(expected, seen[-1]["asr_prompt"])          # names and the show's name, or the show's alone
 
     def test_the_youtube_note_names_its_source(self):
         root = Path(podnote.CACHE) / "jobs" / f"youtube-{VIDEO}"

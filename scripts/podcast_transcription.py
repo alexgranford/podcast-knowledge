@@ -6,6 +6,7 @@ import argparse
 import collections
 import contextlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -142,6 +143,9 @@ LOOP_REPEATS = 5                       # said this often, a passage is a loop, n
 LOOP_SHARE = 0.10                      # of the answer's words inside such passages
 LOOP_CUTS = 6                          # a looping window is cut in two, each half again while it loops: six levels at most
 LOOP_MIN_MS = 30000                    # a stretch shorter than twice this is not cut again
+SHORT_WORDS = 40                       # words per minute of detected speech below which speech was dropped
+SHORT_MIN_SPEECH_MS = 30000            # less detected speech than this proves nothing by its few words
+UNSPACED_SCRIPT = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]")
 
 
 def split_point(window: dict[str, Any], start_ms: int, end_ms: int) -> int:
@@ -159,13 +163,13 @@ def cut_audio(source: Path, start_ms: int, end_ms: int, target: Path) -> None:
     import shutil
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        raise WindowRequestError("response_malformed", "asr_window_looped", "ffmpeg is needed to cut a looping window", False)
+        raise WindowRequestError("response_malformed", "asr_window_looped", "ffmpeg is needed to cut a window in pieces", False)
     done = subprocess.run([ffmpeg, "-nostdin", "-y", "-i", str(source), "-ss", f"{start_ms / 1000:.3f}", "-t",
                            f"{(end_ms - start_ms) / 1000:.3f}", "-map_metadata", "-1", "-vn", "-ac", "1", "-ar", "16000",
                            "-c:a", "pcm_s16le", str(target)], capture_output=True, timeout=600)
     if done.returncode or not target.is_file() or target.stat().st_size == 0:
         raise WindowRequestError("response_malformed", "asr_window_looped",
-                                 "cutting a looping window failed: " + done.stderr.decode("utf-8", "replace")[-300:], False)
+                                 "cutting a window in pieces failed: " + done.stderr.decode("utf-8", "replace")[-300:], False)
 
 
 def merge_pieces(pieces: list[tuple[int, dict[str, Any]]], duration_ms: int) -> dict[str, Any]:
@@ -211,6 +215,42 @@ def loop_failure(raw: dict[str, Any]) -> str:
     return f"the transcript loops ({share:.0%} of it is repeated)" if share >= LOOP_SHARE else ""
 
 
+def speech_within(window: dict[str, Any], start_ms: int, end_ms: int) -> int:
+    """How much speech VAD found between start_ms and end_ms of a window (times from its start), in ms."""
+    speech = _normalize_intervals(window.get("speech_segments_ms") or [], window["duration_ms"])
+    return sum(max(0, min(b, end_ms) - max(a, start_ms)) for a, b in speech)
+
+
+def word_count(raw: dict[str, Any]) -> float:
+    """An answer's words: its text (else its segments'), marks not counted, one word per two characters
+    in scripts written without spaces (Chinese, Japanese, Thai...)."""
+    text = str(raw.get("text") or "").strip() or " ".join(str(s.get("text") or "") for s in raw.get("segments") or [])
+    return (sum(1 for token in UNSPACED_SCRIPT.sub(" ", text).split() if re.search(r"\w", token))
+            + len(UNSPACED_SCRIPT.findall(text)) / 2)
+
+
+def short_failure(raw: dict[str, Any], window: dict[str, Any], start_ms: int = 0, end_ms: int | None = None) -> str:
+    """Why an answer has too few words for the speech in its audio ("" when it has enough): a speech
+    model can return a sentence for a quarter of an hour of talk (Qwen3-ASR answered a 14-minute window
+    with 14 words), and the coverage check does not see it when one segment spans the window. Counted per
+    minute of the speech VAD found, not of audio, so music and silence never count against an answer.
+    Over 950 saved windows the slowest measured 91 words per minute of speech and most 150-220, so 40
+    leaves a wide margin; less than half a minute of speech is never judged. Words in scripts written
+    without spaces (Chinese, Japanese, Thai...) are counted as one per two characters."""
+    if raw.get("finish_reason") == "no_speech":
+        return ""
+    end_ms = window["duration_ms"] if end_ms is None else end_ms
+    spoken = speech_within(window, start_ms, end_ms) if "speech_segments_ms" in window else end_ms - start_ms
+    if spoken < SHORT_MIN_SPEECH_MS:
+        return ""
+    count = word_count(raw)
+    minutes = spoken / 60000
+    if count >= SHORT_WORDS * minutes:
+        return ""
+    shown = math.floor(count)
+    return f"{shown} word{'' if shown == 1 else 's'} for {minutes:.1f} minutes of speech"
+
+
 def hint_failure(raw: dict[str, Any], window: dict[str, Any], hint: str) -> str:
     """Why a window transcribed with a context cannot be kept ("" when it can). The context is the
     episode's names ("Maya Lindqvist Daniel Okafor Ruth Calder"); a window failing here is transcribed
@@ -218,8 +258,8 @@ def hint_failure(raw: dict[str, Any], window: dict[str, Any], hint: str) -> str:
     - Read out first: Qwen3-ASR can open its answer with the context word for word and then the speech
       (with the earlier labelled context it did so in about a quarter of windows). Speech that names the
       same people in its own words ("I'm Maya Lindqvist, and with me is Daniel Okafor") does not match.
-    - Too few words: it can answer with the context and drop the speech (a 14-minute window came back as
-      14 words); the coverage check does not see it, because the single segment still spans the window.
+    - Too few words for the speech (short_failure): it can answer with the context and drop the speech
+      (a 14-minute window came back as 14 words).
     - Mostly the context: an answer that loops over the context's words.
     A names list read out in the middle of the speech, or a list of one name, cannot be told from speech
     that names those people, and is kept."""
@@ -228,15 +268,42 @@ def hint_failure(raw: dict[str, Any], window: dict[str, Any], hint: str) -> str:
     tokens = re.findall(r"\w+", text.lower())
     if len(head) >= ECHO_MIN and any(tokens[i:i + len(head)] == head for i in range(min(ECHO_SLACK, len(tokens)) + 1)):
         return "the transcript reads the hint out"
-    words = text.split()
-    minutes = window["duration_ms"] / 60000
-    if minutes >= 1 and len(words) < 40 * minutes:
-        return f"{len(words)} words for {minutes:.1f} minutes"
+    if problem := short_failure(raw, window):
+        return problem
     grams = lambda value: {" ".join(g) for g in zip(*[re.findall(r"\w+", value.lower())[i:] for i in range(6)])}
     spoken, hinted = grams(text), grams(hint)
     if spoken and len(spoken & hinted) / len(spoken) > 0.3:
         return "the transcript repeats the hint"
     return ""
+
+
+def prompts_path(raw_path: Path) -> Path:
+    """Where an attempt records, before each request, the context the answer about to be written is asked
+    with ([] for none; a pieced answer is asked without), so a crash leaves the record that matches (6.7)."""
+    return raw_path.with_name(raw_path.stem + ".prompts.json")
+
+
+def recovered_failure(raw_path: Path, window: dict[str, Any]) -> str:
+    """Why an answer found on disk after an interrupted attempt cannot be kept ("" when it can): the loop
+    check, and the read-back checks for the context that answer was asked with. An attempt that
+    recorded none (begun before 6.7), or an unreadable answer, is asked for again: what produced it is
+    not known."""
+    try:
+        raw = json.loads(raw_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return f"unreadable: {error}"
+    if not isinstance(raw, dict):
+        return "not an answer"
+    if raw.get("finish_reason") == "no_speech":
+        return ""
+    try:
+        record = json.loads(prompts_path(raw_path).read_text(encoding="utf-8"))
+        prompts = record["prompts"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "the contexts the attempt sent were not recorded"
+    settled = record.get("pieced") is True              # already cut for being short: kept as it is
+    return (loop_failure(raw) or (short_failure(raw, window) if not prompts and not settled else "")
+            or next((p for p in (hint_failure(raw, window, str(prompt)) for prompt in prompts) if p), ""))
 
 
 class TranscriptionRunner:
@@ -532,6 +599,7 @@ class TranscriptionRunner:
         context and its answer passed the checks, which does not prove the model acted on it."""
         problems = []
         for index, prompt in enumerate(self.asr_prompts):
+            atomic_json(prompts_path(raw_path), {"prompts": [prompt]})       # what the answer on disk was asked with
             raw = self.request_runner(window_audio, raw_path, self.asr_model, base_url, prompt=prompt,
                                       **self.asr_language, **self.asr_extra)
             problem = loop_failure(raw) or hint_failure(raw, window, prompt)
@@ -541,22 +609,64 @@ class TranscriptionRunner:
             raw_path.unlink(missing_ok=True)
         status = (f"dropped: {'; '.join(problems)}" if problems else
                   f"not sent: {self.hint_note}" if self.hint_note else "none")
+        atomic_json(prompts_path(raw_path), {"prompts": []})                 # from here on, answers without one
         raw = self.request_runner(window_audio, raw_path, self.asr_model, base_url, **self.asr_language, **self.asr_extra)
-        if not loop_failure(raw):
+        looped, short = loop_failure(raw), short_failure(raw, window)
+        if not looped and not short:
             return raw, status
-        raw_path.unlink(missing_ok=True)                  # the looped answer must not be taken up again after a crash
-        pieces = self._in_pieces(window, window_audio, raw_path, base_url, 0, window["duration_ms"], 1)
+        if looped:
+            raw_path.unlink(missing_ok=True)              # a looped answer must not be taken up again after a crash
+            pieces = self._in_pieces(window, window_audio, raw_path, base_url, 0, window["duration_ms"], 1)
+        else:
+            # A short answer stays on disk while the pieces are asked for (a crash re-checks it and asks again),
+            # and is kept whenever the pieces are no better: cutting must never cost an answer or an episode.
+            whole = raw
+
+            def kept(why: str) -> tuple[dict[str, Any], str]:
+                atomic_json(prompts_path(raw_path), {"prompts": [], "pieced": True})   # settled: not cut again
+                print(f"ASR window {window['sequence']}: {short}; {why}, kept whole", file=sys.stderr)
+                return whole, f"{status}; short ({short}): {why}, kept whole"
+
+            if window["duration_ms"] < 2 * LOOP_MIN_MS:
+                return kept("too short to cut")
+            try:
+                pieces = self._in_pieces(window, window_audio, raw_path, base_url, 0, window["duration_ms"], 1)
+            except WindowRequestError as error:
+                return kept(f"pieces failed ({error.failure_code})")
+            merged = merge_pieces(pieces, window["duration_ms"])
+            if word_count(merged) < word_count(whole):
+                return kept("pieces had fewer words")
+            if loop_failure(merged):
+                return kept("pieces loop together")
+            try:
+                validate_asr_window(merged, window, expected_model=self.asr_model)
+            except TemporalCoverageError:
+                return kept("pieces miss speech")
         raw = merge_pieces(pieces, window["duration_ms"])
         atomic_json(raw_path, raw)
-        return raw, f"{status}; looped: cut into {len(pieces)} pieces"
+        if not looped:
+            atomic_json(prompts_path(raw_path), {"prompts": [], "pieced": True})   # settled: not cut again after a crash
+        why = "looped" if looped else f"short ({short})"
+        ends = [start for start, _ in pieces[1:]] + [window["duration_ms"]]
+        left = sum(1 for (start, piece), end in zip(pieces, ends) if short_failure(piece, window, start, end))
+        if left:
+            print(f"ASR window {window['sequence']}: {left} of {len(pieces)} pieces still have too few words for "
+                  f"their speech; kept as answered", file=sys.stderr)
+        return raw, f"{status}; {why}: cut into {len(pieces)} pieces" + (f"; {left} still short" if left else "")
 
     def _in_pieces(self, window: dict[str, Any], window_audio: Path, raw_path: Path, base_url: str | None,
                    start_ms: int, end_ms: int, depth: int) -> list[tuple[int, dict[str, Any]]]:
         """The part of the window from start_ms to end_ms in two halves, each asked for without a context; a
-        half that loops too is cut again, and so on while a stretch is still at least a minute long. Returns (start_ms, raw response) per piece."""
+        half that loops, or has too few words for its speech (short_failure), is cut again, and so on while a
+        stretch is still at least a minute long. A loop that survives the cuts fails the window; a short
+        piece that cannot be cut again is kept as answered (the caller counts it). Returns (start_ms, raw
+        response) per piece."""
         middle = split_point(window, start_ms, end_ms)
         pieces: list[tuple[int, dict[str, Any]]] = []
         for start, end in ((start_ms, middle), (middle, end_ms)):
+            if not speech_within(window, start, end) and "speech_segments_ms" in window:
+                pieces.append((start, {"model": self.asr_model, "text": "", "segments": []}))   # no speech: not asked
+                continue
             part = raw_path.with_name(f"{raw_path.stem}.part-{start}.wav")
             part_raw = part.with_suffix(".json")
             try:
@@ -565,9 +675,11 @@ class TranscriptionRunner:
             finally:
                 part.unlink(missing_ok=True)
                 part_raw.unlink(missing_ok=True)
-            if not loop_failure(raw):
+            looped = loop_failure(raw)
+            if not looped and (not short_failure(raw, window, start, end)
+                               or depth >= LOOP_CUTS or end - start < 2 * LOOP_MIN_MS):
                 pieces.append((start, raw))
-            elif depth >= LOOP_CUTS or end - start < 2 * LOOP_MIN_MS:
+            elif looped and (depth >= LOOP_CUTS or end - start < 2 * LOOP_MIN_MS):
                 raise WindowRequestError(
                     "response_malformed", "asr_window_looped",
                     f"the speech model keeps looping on {(end - start) / 1000:.0f} seconds of audio, "
@@ -598,6 +710,7 @@ class TranscriptionRunner:
         ]
         if len(open_attempts) > 1:
             raise TranscriptionError(f"Multiple open ASR attempts for {packet_id}")
+        reused = None
         if open_attempts:
             attempt = open_attempts[0]
             raw_path = self.asr_root / "raw" / f"{packet_id}-{attempt['attempt_id']}.json"
@@ -607,6 +720,15 @@ class TranscriptionRunner:
                     diagnostic=f"Open ASR attempt for {packet_id} had no durable output", retryable=True,
                     expected_revision=self.store.get_job(self.job_id)["revision"],
                 )
+                open_attempts = []
+            elif problem := recovered_failure(raw_path, window):
+                # The request writes its answer before the loop and read-back checks run, so an answer left by
+                # a crash may never have been checked: it is checked now, and one that fails is asked for again
+                # within the same attempt (it is no failed attempt: it never counts towards the ceiling).
+                print(f"answer left by an interrupted attempt for {packet_id} fails the checks ({problem}); asking again",
+                      file=sys.stderr)
+                raw_path.unlink(missing_ok=True)
+                reused = attempt
                 open_attempts = []
         # A window in which VAD found no speech (an outro, silence) is never sent to the speech model: its answer
         # over music could only loop or fail, and would be dropped anyway.
@@ -620,7 +742,7 @@ class TranscriptionRunner:
                 operation=f"transcribe:{packet_id}",
             ) if self.use_model_arbiter else contextlib.nullcontext({"base_url": self.omlx_base_url})
             with slot as settings:
-                attempt = self.store.start_attempt(
+                attempt = reused or self.store.start_attempt(
                     self.job_id, stage="transcribing", operation="transcribe_window", operation_class="asr_window",
                     payload_sha256=packet["payload_sha256"], packet_id=packet_id, packet_version=packet["packet_version"],
                     deterministic=False, generation_started=False, model=self.asr_model,
@@ -628,6 +750,7 @@ class TranscriptionRunner:
                 )
                 raw_path = self.asr_root / "raw" / f"{packet_id}-{attempt['attempt_id']}.json"
                 raw_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_json(prompts_path(raw_path), {"prompts": self.asr_prompts[:1]})   # updated before each request
                 started = time.monotonic()
                 try:
                     if silent:

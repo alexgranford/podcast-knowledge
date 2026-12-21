@@ -32,7 +32,7 @@ Write "- none" if the part cites nothing.
 
 Rules: use only what is in the text below. Skip adverts, sponsor reads, discount codes, "subscribe/like/comment" appeals and credits entirely; if the whole part is promotional, reply with the single word SKIP.{advertisers} Never mention sponsors, adverts, or that you left anything out. No introduction, no closing remarks.
 
-Transcript part {n}:
+{misheard}Transcript part {n}:
 {text}"""
 
 THEMES_PROMPT = """Below are sequential reading notes covering one podcast episode ({minutes} minutes, {parts} parts). Using ONLY these notes, write the body of a knowledge note in Markdown.

@@ -2,6 +2,22 @@
 
 Each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [6.7.0] - 2026-12-21
+
+### Added
+
+- **Vocabulary check.** After transcription and before the note, `asr/vocab-check-v1.json` reports how the transcript spells the names the episode is likely to say: `matched`, `suspect` (close in spelling and sound), `conflict` (close to two names) or `not_observed`, with where each suspect is. Its glossary is the names context, plus names the show notes give once and the title's proper nouns, plus approved spellings from `names.txt` and the show's name fixes. A check that fails never stops an episode. `scripts/vocab_check.py <job folder>` prints the latest check's proposals.
+- **Misspelled names are fixed before the note is written.** A misspelling safe to correct is fixed in the copy the note is written from; the transcript itself never changes. Safe means an approved rule's known wrong spelling, or, in English, a person's full name or a show name of two or more words, capitalised, word for word, at least one word other than "The" or "of" exact and the rest close in spelling and sound or very close in spelling, and nowhere spelled right in the episode. The copy is kept with the written note (`asr/transcript-note-<fingerprint>.json`, named in `note-record.json`), and the fact check and the digest read quotes from it; a re-make that fails before its note is written leaves the note and its copy as they were. Your `names.txt` and name-fix rules still apply to the note's text as before. Other eligible suspects ("malaria" for Malacca, a surname alone) may be given to the note model, at most eight per part, with the part of the transcript they occur in, as a name they may be, for the model to use only where the passage is about that name. A note written before 6.7 is not rewritten.
+
+### Changed
+
+- **The names context ends with the show's own short name** (the title before any tagline, at most three words), so a coined name such as a show's own is spelled as the show spells it. It is kept even when the registry has learned it as one of the show's advertisers. A show with no reliable names now gets a context of its name alone, so a window with little speech may be asked twice (the read-back check's "too few words"), as named shows' windows already were.
+
+### Fixed
+
+- **Too few words for the speech is caught in every answer.** A speech model can drop the speech and return a sentence for a whole window; this was caught only in answers asked with the names hint, so a model that takes no hint (Cohere) was never checked. Every answer, with the hint or without, is now measured against the speech VAD found in its audio (under 40 words per minute of speech, from half a minute of speech; characters counted for scripts without spaces) and a short one is asked for again in pieces, as for a loop. The answer is kept whole whenever the pieces are no better (fewer words, a loop, missed speech, a failed cut), so shortage never stops an episode; a piece still short at the smallest size is kept and counted in the window's record. None of 1,017 saved windows (slowest 91 words per minute of speech) would have been caught.
+- **An answer left on disk by a crash is checked before it is kept.** The speech model's answer is written before the loop and read-back checks run; an interrupted attempt's answer was accepted unchecked. Now it is checked against the context that answer was asked with (recorded before each request, `raw/*.prompts.json`), and one that fails, or whose context was not recorded (an attempt begun before 6.7), is asked for again within the same attempt, so it never uses up the window's attempts.
+
 ## [6.6.0] - 2026-12-21
 
 ### Added

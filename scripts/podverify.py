@@ -751,8 +751,8 @@ def job_files(note_text: str) -> tuple[str, str]:
     if root is None:
         return "", ""
     transcript = description = ""
-    if (root / "asr/transcript-v1.json").is_file():
-        chunks = json.loads((root / "asr/transcript-v1.json").read_text(encoding="utf-8"))["chunks"]
+    chunks = podnote.read_note_transcript(root).get("chunks") or []   # the copy the note was written from
+    if chunks:
         transcript = " ".join(str(c.get("text") or "") for c in chunks)
     if (root / "source/resolved-episode-v1.json").is_file():
         meta = json.loads((root / "source/resolved-episode-v1.json").read_text(encoding="utf-8"))

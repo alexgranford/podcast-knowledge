@@ -248,23 +248,23 @@ class AsrNamesTests(NamesFileTestCase):
     def test_hosts_then_the_guest_the_title_names(self):
         context = self.names(episode="Forecasts with Ruth Calder",
                              description="With Maya away, Daniel is joined by Ruth Calder. https://promo.example")
-        self.assertEqual("Maya Lindqvist Daniel Okafor Ruth Calder", context)
-        for frame in ("Podcast", "Hosts", "Names", "Episode", "Forecasts", "Starlight", "http", ":", ","):
+        self.assertEqual("Maya Lindqvist Daniel Okafor Ruth Calder Starlight", context)
+        for frame in ("Podcast", "Hosts", "Names", "Episode", "Forecasts", "Two Astronomers", "http", ":", ","):
             self.assertNotIn(frame, context)
 
     def test_an_organisation_named_twice_is_kept_and_a_publisher_is_not_a_host(self):
         context = self.names(show="Harbour Notes", episode="Markets with Ines Varga", show_author="Acme's Weekly",
                              description="Ines Varga, an economist at Northwind Capital, explains the week. "
                                          "Later, Northwind Capital answers the critics.")
-        self.assertEqual("Ines Varga Northwind Capital", context)
-        self.assertEqual("", self.names(show="Harbour Notes", show_author="Harbour Notes",
+        self.assertEqual("Ines Varga Northwind Capital Harbour Notes", context)
+        self.assertEqual("Harbour Notes", self.names(show="Harbour Notes", show_author="Harbour Notes",
                                         description="Harbour Notes looks at the week."))
 
     def test_spellings_survive_and_duplicates_go(self):
         context = self.names(episode="Zoë O’Brien-Smith returns",
                              description="Zoe\u0308  O’Brien\u200b-Smith returns. Анна Петрова speaks first, then "
                                          "Ελένη Παππά. Later Анна Петрова and Ελένη Παππά answer Zoë O’Brien-Smith.")
-        self.assertEqual("Maya Lindqvist Daniel Okafor Zoë O’Brien-Smith Анна Петрова Ελένη Παππά", context)
+        self.assertEqual("Maya Lindqvist Daniel Okafor Zoë O’Brien-Smith Анна Петрова Ελένη Παππά Starlight", context)
         self.assertEqual(1, context.count("Zoë"))
 
     def test_clutter_never_reaches_the_context(self):
@@ -273,12 +273,43 @@ class AsrNamesTests(NamesFileTestCase):
             "tonight. 00:00 Opening Statement 05:10 Final Arguments 09:40 Opening Statement. Brought to you by "
             "Northwind Bank – save today – https://nw.example. Northwind Bank again. <b>Ruth Calder</b> joins. "
             "Ruth Calder answers. Rowan’s Opening Statement follows."))
-        self.assertEqual("Maya Lindqvist Daniel Okafor Ruth Calder", context)
+        self.assertEqual("Maya Lindqvist Daniel Okafor Ruth Calder Starlight", context)
 
-    def test_a_name_said_once_or_nothing_reliable_gives_no_context(self):
-        self.assertEqual("", self.names(show="Harbour Notes", description="A chat about tides with Ruth Calder."))
-        self.assertEqual("", self.names(show="Harbour Notes"))
+    def test_a_name_said_once_or_nothing_reliable_leaves_only_the_show(self):
+        self.assertEqual("Harbour Notes", self.names(show="Harbour Notes", description="A chat about tides with Ruth Calder."))
+        self.assertEqual("Harbour Notes", self.names(show="Harbour Notes"))
+        self.assertEqual("", self.names(show="The Long Road Home Show"))
         self.assertEqual("", podnote.asr_names({}))
+
+    def test_the_short_show_name(self):
+        for title, short in (("PODnomics", "PODnomics"), ("Starlight: Two Astronomers on the News", "Starlight"),
+                             ("Harbour Notes | Weekly", "Harbour Notes"), ("Tidewatch - the ocean show", "Tidewatch"),
+                             ("Tidewatch (Podcast)", "Tidewatch"), ("Kestrel’s List", "Kestrel’s List"),
+                             ("Tide\u200bwatch", "Tidewatch"), ("The Long Road Home Show", ""),
+                             ("https://tides.example", ""), ("HTTPS://tides.example", ""),
+                             ("Tidewatch | https://tides.example", "Tidewatch"), ("Tidewatch—Notes", "Tidewatch"),
+                             ("潮の観測：海の話", "潮の観測"), ("潮の観測と海と港の話をする長い番組名でございます毎週", ""),
+                             ("", ""), (None, "")):
+            self.assertEqual(short, podnote.short_show_name(title), title)
+
+    def test_the_show_name_comes_last_and_once(self):
+        self.use_names("@Tidewatch => Maya Lindqvist\n")
+        self.assertEqual("Maya Lindqvist Tidewatch", self.names(show="Tidewatch"))
+        self.assertEqual("Maya Lindqvist Ruth Calder Tidewatch",
+                         self.names(show="Tidewatch", episode_people=[{"name": "Tidewatch"}, {"name": "Ruth Calder"}]))
+        self.assertEqual([("Maya Lindqvist", "host"), ("Tidewatch", "show")], podnote.episode_names(
+            {"show": "Tidewatch", "episode": "x", "episode_people": [{"name": "Tidewatch"}]}))
+
+    def test_the_audit_glossary_takes_title_proper_nouns_only_from_sentence_case(self):
+        names = lambda episode, notes="": [n for n, src in podnote.vocabulary_names(
+            {"show": "Harbour Notes", "episode": episode, "episode_description": notes}) if src == "title"]
+        self.assertEqual(["Malacca"], names("What happened in Malacca?"))
+        self.assertEqual(["Malacca"], names("One every day: is the Malacca strategy really working"))
+        self.assertEqual([], names("The Psychological Trick That Explains the Modern Left"))
+        self.assertEqual(["Ålesund"], names("The Long Road To Ålesund", "We sailed to Ålesund."))   # the notes agree
+        german = [n for n, src in podnote.vocabulary_names({"show": "Hafen", "episode": "Was geschah mit der Ladung",
+                                                             "language": "de"}) if src == "title"]
+        self.assertEqual([], german)                                     # every noun is capitalised
 
     def test_tidy_names(self):
         self.assertEqual("Kingsbridge-Vale University", podnote.tidy_name(" Kingsbridge-Vale  University of "))
@@ -440,6 +471,40 @@ class SynthesiseTests(NamesFileTestCase):
         self.assertEqual(2, len(list((state / "superseded-notes").glob("*.md"))))
         record = json.loads((self.root / "note-record.json").read_text())
         self.assertEqual((podnote.SKILL_VERSION, str(new)), (record["skill_version"], record["note"]))
+
+    def test_a_note_keeps_the_transcript_it_was_written_from_and_a_failed_re_make_keeps_both(self):
+        import vocab_check
+        state = Path(self.root.parent) / "state"
+        (self.root / "asr").mkdir(exist_ok=True)
+        if not (self.root / "asr" / "transcript-v1.json").is_file():
+            (self.root / "asr" / "transcript-v1.json").write_text(json.dumps({"chunks": [{"id": 1, "text": "Ruth Kalder"}]}))
+        new = podnote.ROOT / "Podcasts" / "Starlight" / "2026-10-07 - Forecasts.md"
+        new.parent.mkdir(parents=True, exist_ok=True)
+        args = podnote.argparse.Namespace(url=None, job_dir=str(self.root), force=True, retranscribe=False)
+        result = {"note": "---\napple_episode_id: '1'\n---\nfirst\n", "text": "Ruth Calder", "model": "model-a"}
+
+        def synthesise(root, base, headers, origin, used):
+            used.append({"chunks": [{"id": 1, "text": result["text"]}], "vocabulary_fixes": 1})
+            used.append({"composed_by": result["model"], "tags": []})
+            return result["note"], []
+        with mock.patch.object(podnote, "STATE", state), mock.patch.object(podnote, "EPISODES", Path("Podcasts")), \
+                mock.patch.object(podnote, "register"), mock.patch.object(podnote, "note_path", lambda root: new), \
+                mock.patch.object(podnote, "validate", lambda note, **kwargs: []), \
+                mock.patch.object(podnote, "synthesise", synthesise), \
+                mock.patch.dict("os.environ", {"PODNOTE_BASE_URL": "http://model"}), mock.patch("builtins.print"):
+            self.assertEqual(0, podnote.run(args))
+            first = vocab_check.note_transcript(self.root)
+            self.assertIn("Ruth Calder", first.read_text())
+            self.assertEqual("model-a", json.loads((self.root / "note-record.json").read_text())["composed_by"])
+            result.update(note="---\napple_episode_id: '1'\n---\nsecond\n", text="Ruth Calder again", model="model-b")
+            with mock.patch.object(podnote, "stage_note_transcript", side_effect=OSError("disk full")):
+                self.assertEqual(1, podnote.run(args))                         # its transcript could not be kept
+            self.assertIn("first", new.read_text())                            # the note, its copy and how it was made stay
+            self.assertEqual(first, vocab_check.note_transcript(self.root))
+            self.assertEqual("model-a", json.loads((self.root / "note-record.json").read_text())["composed_by"])
+            self.assertEqual(0, podnote.run(args))
+            self.assertIn("again", vocab_check.note_transcript(self.root).read_text())
+            self.assertEqual(1, len(list((self.root / "asr").glob("transcript-note-*.json"))))   # the first one removed
 
     def test_model_cache_from_another_transcript_is_set_aside(self):
         with mock.patch.object(podnote, "log"):

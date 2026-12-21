@@ -162,10 +162,18 @@ def evidence(text: str) -> str:
 
 
 def spoken(root: Path) -> str:
-    """The episode's transcript while its working files are kept (30 days), else ""."""
-    path = root / "asr" / "transcript-v1.json"
-    chunks = json.loads(path.read_text(encoding="utf-8")).get("chunks", []) if path.is_file() else []
-    return " ".join(str(chunk.get("text") or "") for chunk in chunks)
+    """The episode's transcript while its working files are kept (30 days), else "": the copy its note
+    was written from (names fixed, vocab_check.read_note_transcript), else the transcript as it is."""
+    try:
+        import vocab_check
+        transcript = vocab_check.read_note_transcript(root)
+    except Exception:                               # the check's module must never cost the digest
+        path = root / "asr" / "transcript-v1.json"
+        try:
+            transcript = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        except (OSError, ValueError):
+            transcript = {}
+    return " ".join(str(chunk.get("text") or "") for chunk in transcript.get("chunks", []))
 
 
 def collect(shows: dict[str, dict], since: dict[str, str], until: str, covered: set[str]) -> list[dict]:
