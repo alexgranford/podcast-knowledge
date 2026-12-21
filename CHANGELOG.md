@@ -2,6 +2,12 @@
 
 Each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [6.7.2] - 2026-12-21
+
+### Fixed
+
+- **Well-known names were listed as not confirmed** though sources spell them as heard. Every source found now counts, not only those the model cites; "J. D." and "JD" are one name; a title before a surname says who is meant; and a phrase such as "the company's CEO" is not a name. Only confirming changed: a correction needs what it needed before.
+
 ## [6.7.1] - 2026-12-21
 
 ### Added

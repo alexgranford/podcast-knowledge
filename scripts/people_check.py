@@ -70,6 +70,11 @@ def without_possessive(name: str) -> str:
     return re.sub(r"['’]s?$", "", name.rstrip(".,;:")).rstrip(".,;:'’")
 
 
+def initials_joined(text: str) -> str:
+    """"J. D. Marlow" and "J.D. Marlow" as "JD Marlow"."""
+    return re.sub(r"\b(\w)\.\s?(\w)\.(?=\s)", r"\1\2", text)
+
+
 def stands_in(name: str, text: str) -> bool:
     return bool(name) and re.search(rf"(?<!\w){re.escape(fold(name))}(?!\w)", fold(text)) is not None
 
@@ -250,16 +255,27 @@ def accept(person: dict, item: dict) -> tuple[str, str, str]:
     right = " ".join(str(item.get("correct") or "").split())
     cited = once(own[e] for e in item.get("evidence") or [] if e in own)
     # "Mira W. Holt" for "Mira Holt", "Theo Marsh" for "Theo": the name as heard is right as far as it goes
-    as_heard = right == heard or (fold(right) != fold(heard) and set(words_of(heard)) <= set(words_of(right)))
+    # Only for confirming, never for correcting: "JD Marlow" is "J. D. Marlow", "President Marlow" is Marlow, a president.
+    same = lambda name: initials_joined(fold(name))
+    title, _, rest = heard.partition(" ")
+    plain = rest if rest and fold(title).strip(".") in TITLES else heard
+    within = lambda a, b: set(words_of(a)) <= set(words_of(b))
+    as_heard = right == heard or (fold(right) != fold(heard) and (within(heard, right) or within(same(plain), same(right))))
     # and another name altogether, from sources that also spell the one heard ("Pebble", "Tobias Marlow")
     known_as = not variant(heard, right) and any(stands_in(heard, text(hit)) for hit in cited)
     if item.get("action") == "keep" or (item.get("action") == "correct" and right and (as_heard or known_as)):
-        spelled = [hit for hit in cited if stands_in(heard, text(hit))]
-        fits = telling(f"{person['role']} {person['about']}", heard, STOP)     # someone else may have the same name
-        known = any(fits & telling(text(hit), heard, STOP) for hit in holding(heard))
-        if not spelled or not (known or (len(spelled) >= 2 and " " in heard)):
+        # cited or not: the model often cites only the longest form
+        spelled = once(hit for hit in own.values() if stands_in(same(plain), same(text(hit))))
+        who = f"{title if plain != heard else ''} {person['role']} {person['about']}"
+        fits = telling(who, plain, STOP)                           # someone else may have the same name
+        known = [hit for hit in spelled if fits & telling(text(hit), plain, STOP)]
+        if not cited or not spelled or not (known or (len(spelled) >= 2 and " " in plain)):
             return "", "", ""
-        return "confirmed", heard, spelled[0]["url"]
+        return "confirmed", heard, (known or spelled)[0]["url"]
+    if item.get("action") == "unsure" and " " in heard:             # sources on the very subject all spell it as heard
+        subject = telling(f"{person['role']} {person['about']}", heard)
+        agreeing = [hit for hit in holding(heard) if subject & telling(text(hit), heard)]
+        return ("confirmed", heard, agreeing[0]["url"]) if len(agreeing) >= SEVERAL else ("", "", "")
     if item.get("action") != "correct":
         return "", "", ""
     spelled = [hit for hit in cited if stands_in(right, text(hit))]
@@ -287,7 +303,7 @@ def accept(person: dict, item: dict) -> tuple[str, str, str]:
     return "corrected", as_long_as(heard, written), spelled[0]["url"]
 
 
-def check(names: list[str], transcript: str, own_words: str, known: dict, model, *, wikipedia, wiki_url, web) -> dict:
+def check(names: list[str], transcript: str, own_words: str, known: dict, model, *, wikipedia, wiki_url, web, hosts=()) -> dict:
     """{"people": [{heard, name, status, role, source}], "others": names that are not people,
     "unanswered": names never judged}. own_words: the episode's title and show notes."""
     names, over = names[:MAX_PEOPLE], names[MAX_PEOPLE:]
@@ -301,7 +317,8 @@ def check(names: list[str], transcript: str, own_words: str, known: dict, model,
         if item is None:
             continue
         clean = " ".join(str(item.get("name") or "").split())
-        if item.get("kind") != "person":
+        office = re.search(r"['’]s\s+(\S+)$", name)                 # "Lantern's CEO" names nobody
+        if item.get("kind") != "person" or office and fold(office.group(1)) in VAGUE | RANKS:
             others.append(name)
             continue
         if not clean or not stands_in(clean, name):               # "Commerce Secretary Tobias Marlow": the person in it
@@ -314,6 +331,8 @@ def check(names: list[str], transcript: str, own_words: str, known: dict, model,
         titled = next((n for n, w in enumerate(words) if fold(w) not in telling(role, "", STOP)), 0)
         words = words[titled:] if titled >= 2 and fold(words[titled - 1]) in RANKS else words            # "Harbour Minister Rowan"
         clean = " ".join(words)
+        if any(clean == host or clean in host.split() for host in hosts):
+            continue                                               # the registry spells the hosts
         if all(p["name"] != clean for p in people):
             people.append({"name": clean, "role": role, "about": about, "said": said_about(name, transcript)})
     # A name on its own that is part of a fuller one here is that person ("Holt", "Mira Holt").
