@@ -1,4 +1,4 @@
-"""The audit-only vocabulary check: glossary, matching, places, report, and its place in front_half."""
+"""The vocabulary check: glossary, matching, places, fixes and suggestions, report, and its place in podnote."""
 import json
 import sys
 import tempfile
@@ -54,7 +54,7 @@ class MatchingTests(unittest.TestCase):
                                              named["Maya Lindqvist"]["surname_only"]))
         self.assertEqual("matched", named["Zoe OBrien"]["status"])
 
-    def test_a_close_name_is_a_suspect_and_never_changed(self):
+    def test_a_close_name_is_a_suspect_and_the_chunks_given_are_never_changed(self):
         text = "Today Ruth Kalder joins us. Kalder argues the tide turns."
         given = chunks(text)
         report = vocab_check.check(given, [term("Ruth Calder", "show notes", person=True)])
@@ -70,11 +70,11 @@ class MatchingTests(unittest.TestCase):
     def test_ordinary_words_and_word_forms_are_not_suspects(self):
         report = vocab_check.check(
             chunks("He ran faster than Indian ships, and are going home; the harbour is busy. Rowan said so."),
-            [term("Ruth Foster"), term("India", "title"), term("Arsenio Dominguez", "credit"), term("Rowan Ellis")])
+            [term("Ruth Foster"), term("India", "title"), term("Anselmo Dorrance", "credit"), term("Rowan Ellis")])
         named = by_name(report)
         self.assertEqual([], named["Ruth Foster"]["suspects"])           # lower-case surname alone: an ordinary word
         self.assertEqual("not_observed", named["India"]["status"])       # "Indian": another form, not a misspelling
-        self.assertEqual("not_observed", named["Arsenio Dominguez"]["status"])
+        self.assertEqual("not_observed", named["Anselmo Dorrance"]["status"])
         self.assertEqual("not_observed", named["Rowan Ellis"]["status"])  # a first name alone proves nothing
 
     def test_an_approved_spelling_reports_only_its_known_wrong_one(self):
@@ -166,6 +166,307 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(vocab_check.SCHEMA_VERSION, report["schema_version"])
 
 
+def fix(text, terms, language="en"):
+    given = chunks(text)
+    report = vocab_check.check(given, terms, language=language)
+    return report, vocab_check.fixed_chunks(given, report["fixes"])[0]["text"]
+
+
+class FixTests(unittest.TestCase):
+    """What is fixed in the copy the note is written from, and what is only suggested to the note model."""
+
+    def test_a_capitalised_misspelling_of_a_full_name_is_fixed_keeping_the_possessive(self):
+        report, text = fix("Today Ruth Kalder joins us. Ruth Kalder's view is clear.", [term("Ruth Calder", "show notes", person=True)])
+        self.assertEqual("Today Ruth Calder joins us. Ruth Calder's view is clear.", text)
+        self.assertEqual(["Ruth Kalder", "Ruth Kalder"], [f["from"] for f in report["fixes"]])   # the 's stays as said
+        self.assertEqual("a misspelling of the full name", report["fixes"][0]["why"])
+
+    def test_a_show_name_of_several_words_is_fixed_and_an_approved_spelling_in_any_case(self):
+        _, text = fix("Welcome to Harbour Tolk Weekly. Find tide watch online.",
+                      [term("Harbour Talk Weekly", "show"), term("Tidewatch", "names.txt", "approved", ["Tide watch"])])
+        self.assertEqual("Welcome to Harbour Talk Weekly. Find Tidewatch online.", text)
+
+    def test_a_one_word_name_is_only_suggested(self):
+        report, text = fix("Honey is sweet. Welcome to Tidewach.", [term("Money", "show"), term("Tidewatch", "show")])
+        self.assertEqual("Honey is sweet. Welcome to Tidewach.", text)
+        self.assertEqual({"honey", "tidewach"}, {s["text"] for s in report["suggestions"]})
+
+    def test_another_person_with_a_like_name_is_not_fixed(self):
+        _, text = fix("Ruth Carter published the study.", [term("Ruth Calder", "host")])
+        self.assertEqual("Ruth Carter published the study.", text)
+
+    def test_a_name_also_spelled_right_is_not_fixed_elsewhere(self):
+        _, text = fix("Mark Kearnan and Mark Carnan spoke.", [term("Mark Carnan", "show notes", person=True)])
+        self.assertEqual("Mark Kearnan and Mark Carnan spoke.", text)
+
+    def test_a_run_across_punctuation_a_hyphen_or_a_possessive_is_not_fixed(self):
+        for said in ("I met Ruth. Kalder said hi.", "Ruth, Kalder said hi.", "Ruth Kalder-Smith said hi.",
+                     "Ruth Kalder\u2011Smith said hi.", "Smith\u2011Ruth Kalder said hi.", "Ruth Kalder2 said hi.",
+                     "Ruth Kalder/Smith said hi.", "Ruth Kalder_ said hi.", "Ruth's Kalder report.", "The Ruth Kalders came."):
+            with self.subTest(said):
+                self.assertEqual(said, fix(said, [term("Ruth Calder", "show notes", person=True)])[1])
+
+    def test_quotes_and_possessives_stay_outside_the_fix(self):
+        terms = [term("Ruth Calder", "show notes", person=True)]
+        self.assertEqual("He said ‘Ruth Calder’ was there.", fix("He said ‘Ruth Kalder’ was there.", terms)[1])
+        self.assertEqual("Ruth Calder'S view.", fix("Ruth Kalder'S view.", terms)[1])
+        self.assertEqual("Welcome to Kestrel's Harbour.",
+                         fix("Welcome to Kestral's Harbour.", [term("Kestrel's Harbour", "show")])[1])
+        self.assertEqual("They called it ‘Ruth Calder’s’.", fix("They called it ‘Ruth Kalder’s’.", terms)[1])
+        self.assertEqual("Ruth's O'Brian report.", fix("Ruth's O'Brian report.", [term("Ruth O'Brien", "host")])[1])
+        approved = vocab_check.glossary_terms([], ["Kalder => Calder"])
+        self.assertEqual("They called it 'Calder'.", fix("They called it 'Kalder'.", approved)[1])
+        self.assertEqual("‘Calder’s’ book", fix("‘Kalder’s’ book", approved)[1])
+
+    def test_an_approved_rule_fixes_only_its_own_spelling(self):
+        self.assertEqual("The well is deep.", fix("The well is deep.", vocab_check.glossary_terms([], ["We'll => Wheel"]))[1])
+        self.assertEqual("Kestral arrived.", fix("Kestral arrived.", vocab_check.glossary_terms([], ["Kestral's => Kestrel's"]))[1])
+        self.assertEqual("Kestrel's arrived.", fix("Kestral's arrived.", vocab_check.glossary_terms([], ["Kestral's => Kestrel's"]))[1])
+
+    def test_an_approved_rule_writes_its_own_right_spelling(self):
+        terms = vocab_check.glossary_terms([("Zoe Obrien", "credit")], ["Zoy Obrien => Zoë O'Brien"])
+        self.assertEqual("Zoë O'Brien spoke.", fix("Zoy Obrien spoke.", terms)[1])
+        both = vocab_check.glossary_terms([], ["Kalder => Calder", "kalder => Kolder"])
+        report, text = fix("Kalder spoke.", both)                              # two rules disagree: neither
+        self.assertEqual(("Kalder spoke.", []), (text, report["fixes"]))
+
+    def test_an_approved_rule_that_does_not_match_as_written_is_not_suggested_either(self):
+        report, _ = fix("The well is deep.", vocab_check.glossary_terms([], ["We'll => Wheel"]))
+        self.assertEqual(([], []), (report["fixes"], report["suggestions"]))
+        report, _ = fix("Kestral arrived.", vocab_check.glossary_terms([], ["Kestral's => Kestrel's"]))
+        self.assertEqual(([], []), (report["fixes"], report["suggestions"]))
+
+    def test_every_approved_spelling_counts_whatever_the_order(self):
+        for rules in (["We'll => Wheel", "Well => Wheel"], ["Well => Wheel", "We'll => Wheel"]):
+            terms = vocab_check.glossary_terms([], rules)
+            self.assertEqual("Wheel. Wheel.", fix("Well. We'll.", terms)[1])
+
+    def test_two_approved_rules_on_one_stretch_fix_neither(self):
+        terms = vocab_check.glossary_terms([("Ruth Calder", "host")], ["Ruth Kalder => Ruth Calder", "Kalder => Ruth Calder"])
+        self.assertEqual("Ruth Kalder spoke.", fix("Ruth Kalder spoke.", terms)[1])
+
+    def test_an_unspaced_dash_is_an_interruption_not_a_join(self):
+        self.assertEqual("Ruth Calder—she said", fix("Ruth Kalder—she said", [term("Ruth Calder", "host")])[1])
+
+    def test_a_quoted_name_counts_as_capitalised(self):
+        terms = [term("Ruth Calder", "host")]
+        self.assertEqual("Ruth Kalder spoke. Later, 'Calder' disagreed.",
+                         fix("Ruth Kalder spoke. Later, 'Calder' disagreed.", terms)[1])   # spelled right too
+        self.assertEqual("He said 'Ruth Calder' spoke.", fix("He said 'Ruth Kalder' spoke.", terms)[1])
+
+    def test_a_long_web_address_is_protected_whole(self):
+        url = "https://example.org/" + "x" * 420 + "?guest=Kalder"
+        report, text = fix("See " + url, vocab_check.glossary_terms([], ["Kalder => Calder"]))
+        self.assertEqual(("See " + url, [], []), (text, report["fixes"], report["suggestions"]))
+        self.assertEqual([], vocab_check.suggestions_for("See " + url, [{"text": "kalder", "may_be": ["Calder"], "count": 1}]))
+
+    def test_a_part_with_only_a_split_word_gets_no_suggestion(self):
+        self.assertEqual([], vocab_check.suggestions_for("The label reads Kalder½.", [{"text": "kalder1", "may_be": ["x"], "count": 1}]))
+
+    def test_an_approved_occurrence_elsewhere_does_not_hide_a_conflict(self):
+        terms = vocab_check.glossary_terms([("Ruth Calder", "host"), ("Ruth Kolder", "credit")], ["Ruth Kalder's => Ruth Calder"])
+        for said in ("Ruth Kalder's introduction. Ruth Kalder spoke.", "Ruth Kalder spoke. Ruth Kalder's introduction."):
+            report, text = fix(said, terms)
+            self.assertIn("Ruth Kalder spoke", text)
+            self.assertNotIn("Kolder", text)
+
+    def test_an_approved_possessive_is_written_once(self):
+        cases = (("Kestral => Kestrel", "Kestral's opening.", "Kestrel's opening."),
+                 ("Kestral => Kestrel's", "Kestral's opening.", "Kestrel's opening."),
+                 ("Kestral's => Kestrel's", "Kestral's opening.", "Kestrel's opening."),
+                 ("Kestral's => Kestrel", "Kestral's opening.", "Kestrel opening."),
+                 ("Kestral => Kestrel's", "They called it ‘Kestral’s’.", "They called it ‘Kestrel's’."))
+        for rule, said, expected in cases:
+            with self.subTest(rule=rule, said=said):
+                self.assertEqual(expected, fix(said, vocab_check.glossary_terms([], [rule]))[1])
+
+    def test_a_suggestion_is_given_only_where_its_written_form_occurs(self):
+        report, _ = fix("We'll-known is printed there. The well is deep.", vocab_check.glossary_terms([], ["We'll => Wheel"]))
+        names = [t["name"] for t in report["terms"]]
+        self.assertEqual([], vocab_check.suggestions_for("The well is deep.", report["suggestions"], names))
+        self.assertEqual(1, len(vocab_check.suggestions_for("We'll-known is printed.", report["suggestions"], names)))
+
+    def test_forms_sharing_a_shorter_stem_are_one_word(self):
+        self.assertTrue(vocab_check.same_stem("worked", "worker"))
+        self.assertTrue(vocab_check.same_stem("realism", "realist"))
+        self.assertEqual("Worked late.", fix("Worked late.", vocab_check.glossary_terms([], ["Worked => Worker"]))[1])
+
+    def test_a_spaced_hyphen_still_joins(self):
+        for said in ("Ruth Kalder -Smith spoke.", "Ruth Kalder - Smith spoke.", "Smith- Ruth Kalder spoke."):
+            with self.subTest(said):
+                self.assertEqual(said, fix(said, [term("Ruth Calder", "host")])[1])
+
+    def test_the_published_copy_is_read_once(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "asr").mkdir()
+            (root / "asr" / "transcript-v1.json").write_text('{"chunks": [{"text": "raw"}]}')
+            data = b'{"chunks": [{"text": "fixed"}]}'
+            sha = hashlib.sha256(data).hexdigest()
+            vocab_check.note_copy(root, sha).write_bytes(data)
+            (root / "note-record.json").write_text(json.dumps({"transcript_sha256": sha}))
+            self.assertEqual("fixed", vocab_check.read_note_transcript(root)["chunks"][0]["text"])
+            vocab_check.note_copy(root, sha).unlink()                          # pruned by a later note
+            self.assertEqual("raw", vocab_check.read_note_transcript(root)["chunks"][0]["text"])
+
+    def test_a_quotation_inside_a_name_run_is_not_its_apostrophe(self):
+        terms = [term("Kestrel's Harbour", "show")]
+        self.assertEqual("We visited ‘Kestral’ Harbour.", fix("We visited ‘Kestral’ Harbour.", terms)[1])
+        self.assertEqual("We visited Kestrel's Harbour.", fix("We visited Kestral's Harbour.", terms)[1])
+
+    def test_a_word_continued_by_a_mark_is_never_edited(self):
+        terms = vocab_check.glossary_terms([], ["कमल => विमल"])
+        report, text = fix("कमला आई।", terms, "hi")
+        self.assertEqual(("कमला आई।", [], []), (text, report["fixes"], report["suggestions"]))
+        self.assertEqual("विमल आई।", fix("कमल आई।", terms, "hi")[1])                  # on its own it is
+
+    def test_a_possessive_suggestion_reaches_its_own_part(self):
+        report, text = fix("Kalder's argument was persuasive.", [term("Ruth Calder", "host")])
+        self.assertEqual(1, len(vocab_check.suggestions_for(text, report["suggestions"], ["Ruth Calder"])))
+        report, text = fix("They called him 'Kalder'.", [term("Ruth Calder", "host")])
+        self.assertEqual(1, len(vocab_check.suggestions_for(text, report["suggestions"], ["Ruth Calder"])))
+
+    def test_each_written_form_keeps_its_own_names(self):
+        terms = vocab_check.glossary_terms([], ["We'll => Wheel", "Well => Weald"])
+        report = vocab_check.check(chunks("We'll-known.", "Well-known."), terms, language="en")
+        found = vocab_check.suggestions_for("Well-known.", report["suggestions"], [t["name"] for t in report["terms"]])
+        self.assertEqual([("well", ["Weald"])], [(s["form"], s["may_be"]) for s in found])
+
+    def test_the_reason_follows_each_occurrence(self):
+        terms = vocab_check.glossary_terms([("Ruth Calder", "host")], ["Ruth Kalder's => Ruth Calder"])
+        report = vocab_check.check(chunks("Ruth Kalder's introduction. Ruth Kalder spoke."), terms, language="en")
+        self.assertIn("or close", by_name(report)["Ruth Calder"]["suspects"][0]["why"])
+
+    def test_a_right_name_split_across_windows_is_never_edited(self):
+        for given, rule, expected in ((chunks("We flew to New", "York yesterday."), "York => New York", "We flew to New York yesterday."),
+                                      (chunks("Our guest is Ruth", "Calder, who studies tides."), "Calder => Ruth Calder",
+                                       "Our guest is Ruth Calder, who studies tides.")):
+            report = vocab_check.check(given, vocab_check.glossary_terms([], [rule]), language="en")
+            self.assertEqual(expected, " ".join(c["text"] for c in vocab_check.fixed_chunks(given, report["fixes"])))
+
+    def test_an_article_alone_is_no_evidence(self):
+        for said, name in (("The Guardian reported it.", "The Garden"), ("The Capitol was evacuated.", "The Capital")):
+            with self.subTest(said):
+                self.assertEqual(said, fix(said, [term(name, "show")])[1])
+
+    def test_a_possessive_rule_is_suggested_only_where_its_possessive_is(self):
+        terms = vocab_check.glossary_terms([], ["Kestral's => Kestrel's"])
+        report = vocab_check.check(chunks("Kestral's-related work.", "Kestral arrived later."), terms, language="en")
+        names = [t["name"] for t in report["terms"]]
+        self.assertEqual([], vocab_check.suggestions_for("Kestral arrived later.", report["suggestions"], names))
+        self.assertEqual(1, len(vocab_check.suggestions_for("Kestral's-related work.", report["suggestions"], names)))
+
+    def test_one_rule_given_twice_is_one_owner(self):
+        terms = vocab_check.glossary_terms([], ["Tide watch => Tidewatch"], {"tide watch": "Tidewatch"})
+        report, text = fix("Welcome to tide watch.", terms)
+        self.assertEqual("Welcome to Tidewatch.", text)
+        self.assertEqual(1, by_name(report)["Tidewatch"]["suspects"][0]["count"])
+
+    def test_overlapping_fixes_with_different_results_are_only_suggested(self):
+        report, text = fix("Ruth Kalder spoke.", [term("Ruth Calder", "host"), term("Kolder", "names.txt", "approved", ["Kalder"])])
+        self.assertEqual("Ruth Kalder spoke.", text)
+        self.assertEqual({"ruth kalder", "kalder"}, {s["text"] for s in report["suggestions"]})
+
+    def test_a_very_long_unspaced_chunk_is_checked_quickly(self):
+        import time
+        began = time.monotonic()
+        vocab_check.check(chunks("x." * 10000, "." * 20000), [term("Ruth Calder", "host")], language="en")
+        self.assertLess(time.monotonic() - began, 2)
+
+    def test_a_surname_alone_or_a_lower_case_word_is_only_suggested(self):
+        report, text = fix("Kalder argues. We sailed the ruth kalder route.",
+                           [term("Ruth Calder", "show notes", person=True)])
+        self.assertEqual("Kalder argues. We sailed the ruth kalder route.", text)
+        self.assertEqual({"kalder": ["Calder (as in Ruth Calder)"], "ruth kalder": ["Ruth Calder"]},
+                         {s["text"]: s["may_be"] for s in report["suggestions"]})
+
+    def test_a_shortened_first_name_is_neither_fixed_nor_suggested(self):
+        for said, name in (("I'm Josh Lindqvist, on X.", "Joshua Lindqvist"), ("Alex Lindqvist spoke.", "Alexa Lindqvist")):
+            report, text = fix(said, [term(name, "show notes", person=True)])
+            self.assertEqual(([], []), (report["fixes"], report["suggestions"]))
+
+    def test_a_web_or_mail_address_is_left_alone(self):
+        terms = vocab_check.glossary_terms([], ["Harbour Tolk => Harbour Talk"])
+        self.assertEqual("Visit Harbour Talk now.", fix("Visit Harbour Tolk now.", terms)[1])    # otherwise fixed
+        for said in ("Go to Harbour Tolk.co.uk now.", "Mail Harbour Tolk+news@mail.example now.",
+                     "See https://example.org/?show=Harbour-Tolk now.", "Visit harbour-tolk.example now.",
+                     "Visit https://example.org/news-Harbour-Tolk now."):
+            with self.subTest(said):
+                report, text = fix(said, terms)
+                self.assertEqual((said, [], []), (text, report["fixes"], report["suggestions"]))
+
+    def test_two_forms_of_one_word_are_not_a_misspelling_even_by_an_approved_rule(self):
+        report, _ = fix("American Jewish leaders met.", [term("American Jews", "notes, once", person=True)])
+        self.assertEqual(([], []), (report["fixes"], report["suggestions"]))
+        for rule in (("Jewish", "Jews"), ("Indian", "India")):
+            terms = vocab_check.glossary_terms([], [f"{rule[0]} => {rule[1]}"])
+            report, text = fix(f"{rule[0]} researchers met.", terms)
+            self.assertEqual(f"{rule[0]} researchers met.", text)
+
+    def test_a_word_split_by_normalising_is_never_edited(self):
+        report, text = fix("Welcome to Harbour Tolk½ now.", [term("Harbour Talk", "show")])
+        self.assertEqual("Welcome to Harbour Tolk½ now.", text)
+
+    def test_a_registry_stem_rule_is_no_spelling(self):
+        terms = vocab_check.glossary_terms([], [], {"Okafr*": "Okafor*"})
+        self.assertEqual([], terms)
+
+    def test_a_name_spelled_as_another_listed_name_is_never_changed(self):
+        report, text = fix("This has been the Harbour Book Club.",
+                           [term("Harbor Book Club", "host"), term("Harbour Book Club", "show")])
+        self.assertEqual("This has been the Harbour Book Club.", text)
+
+    def test_a_word_close_to_two_names_is_only_suggested(self):
+        report, text = fix("Thanks, Dana Kalder.", [term("Dana Calder", person=True), term("Dana Kolder", person=True)])
+        self.assertEqual([], report["fixes"])
+        self.assertEqual(["Dana Calder", "Dana Kolder"], sorted(report["suggestions"][0]["may_be"]))
+        self.assertEqual(1, report["suggestions"][0]["count"])                 # one occurrence, two names
+
+    def test_a_weak_name_from_the_notes_is_neither_fixed_nor_suggested(self):
+        report, _ = fix("Are they Doubling Down here?", [term("Double Down", "notes, once")])
+        self.assertEqual(([], []), (report["fixes"], report["suggestions"]))
+
+    def test_a_title_word_is_suggested_not_fixed(self):
+        report, _ = fix("Smart management of malaria matters.", [term("Malacca", "title")])
+        self.assertEqual([], report["fixes"])
+
+    def test_outside_the_fix_languages_only_approved_spellings_are_fixed(self):
+        report, text = fix("Ruth Kalder und tide watch.", [term("Ruth Calder", "show notes", person=True),
+                                                         term("Tidewatch", "names.txt", "approved", ["Tide watch"])], "de")
+        self.assertEqual("Ruth Kalder und Tidewatch.", text)
+        self.assertEqual(["ruth kalder"], [s["text"] for s in report["suggestions"]])
+
+    def test_a_fix_whose_text_moved_is_skipped(self):
+        stale = [{"chunk": 0, "start": 0, "end": 4, "from": "Ruth", "to": "X"}]
+        self.assertEqual("Hello Ruth", vocab_check.fixed_chunks(chunks("Hello Ruth"), stale)[0]["text"])
+
+    def test_suggestions_are_given_for_the_part_they_occur_in(self):
+        suggestions = [{"text": "ruth kalder", "may_be": ["Ruth Calder"], "count": 2}, {"text": "kalder", "may_be": ["x"], "count": 1}]
+        self.assertEqual(["ruth kalder", "kalder"], [s["text"] for s in vocab_check.suggestions_for("Then Ruth Kalder spoke.", suggestions)])
+        self.assertEqual([], vocab_check.suggestions_for("Nothing here.", suggestions))
+        self.assertEqual([], vocab_check.suggestions_for("See https://example.org/kalder now.", suggestions))
+        self.assertEqual([], vocab_check.suggestions_for("Dan Kalder spoke.", suggestions[1:], ["Dan Kalder"]))
+
+    def test_quotes_are_read_back_from_the_copy_the_published_note_was_written_from(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "asr").mkdir()
+            raw = root / "asr" / "transcript-v1.json"
+            raw.write_text("{}")
+            self.assertEqual(raw, vocab_check.note_transcript(root))
+            data = b'{"chunks": []}'
+            sha = hashlib.sha256(data).hexdigest()
+            copy = vocab_check.note_copy(root, sha)
+            copy.write_bytes(data)
+            self.assertEqual(raw, vocab_check.note_transcript(root))           # no note names it
+            (root / "note-record.json").write_text(json.dumps({"transcript_sha256": sha}))
+            self.assertEqual(copy, vocab_check.note_transcript(root))
+            copy.write_text('{"chunks": [1]}')                                 # not the note's copy
+            self.assertEqual(raw, vocab_check.note_transcript(root))
+
+
 class PlaceTests(unittest.TestCase):
 
     def setUp(self):
@@ -223,6 +524,31 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(report, saved)
         self.assertEqual({"Ruth Calder", "Tidewatch"}, {t["name"] for t in saved["terms"] if t["status"] == "suspect"})
         self.assertTrue(self.logged[-1].startswith("Vocabulary check (m): "))
+        fixed = self.podnote.corrected(json.loads((self.root / "asr" / "transcript-v1.json").read_text()), report)
+        self.assertEqual("Welcome to Tidewach. Ruth Calder is here, and Ruth Calder again.", fixed["chunks"][0]["text"])
+        self.assertEqual(2, fixed["vocabulary_fixes"])
+        self.assertIn("Kalder", (self.root / "asr" / "transcript-v1.json").read_text())   # the transcript itself never changes
+        sha = self.podnote.stage_note_transcript(self.root, fixed)
+        (self.root / "note-record.json").write_text(json.dumps({"transcript_sha256": sha}))
+        self.assertEqual(vocab_check.note_copy(self.root, sha), self.podnote.note_transcript(self.root))
+        plain = json.loads((self.root / "asr" / "transcript-v1.json").read_text())
+        sha = self.podnote.stage_note_transcript(self.root, plain)                      # a later note without fixes
+        (self.root / "note-record.json").write_text(json.dumps({"transcript_sha256": sha}))
+        self.podnote.prune_note_transcripts(self.root, sha)
+        self.assertEqual([], list((self.root / "asr").glob("transcript-note-*.json")))
+        self.assertEqual(self.root / "asr" / "transcript-v1.json", self.podnote.note_transcript(self.root))
+
+    def test_a_skipped_check_removes_an_older_report(self):
+        (self.root / "asr" / "transcript-v1.json").write_text(json.dumps({"chunks": chunks("東京の話")}))
+        (self.root / "asr" / vocab_check.REPORT).write_text("{}")
+        self.assertIsNone(self.podnote.vocabulary_check(self.root, {"show": "東京"}, "ja"))
+        self.assertFalse((self.root / "asr" / vocab_check.REPORT).exists())
+
+    def test_the_note_prompt_line_names_the_suggestions_in_this_part(self):
+        line = self.podnote.misheard("We discussed the malaria route.", [{"text": "malaria", "may_be": ["Malacca"], "count": 1}])
+        self.assertIn('"malaria" may be Malacca', line)
+        self.assertIn("otherwise keep the word", line)
+        self.assertEqual("", self.podnote.misheard("Nothing here.", [{"text": "malaria", "may_be": ["Malacca"], "count": 1}]))
 
     def test_a_broken_module_is_logged_and_the_episode_goes_on(self):
         from unittest import mock

@@ -472,6 +472,40 @@ class SynthesiseTests(NamesFileTestCase):
         record = json.loads((self.root / "note-record.json").read_text())
         self.assertEqual((podnote.SKILL_VERSION, str(new)), (record["skill_version"], record["note"]))
 
+    def test_a_note_keeps_the_transcript_it_was_written_from_and_a_failed_re_make_keeps_both(self):
+        import vocab_check
+        state = Path(self.root.parent) / "state"
+        (self.root / "asr").mkdir(exist_ok=True)
+        if not (self.root / "asr" / "transcript-v1.json").is_file():
+            (self.root / "asr" / "transcript-v1.json").write_text(json.dumps({"chunks": [{"id": 1, "text": "Ruth Kalder"}]}))
+        new = podnote.ROOT / "Podcasts" / "Starlight" / "2026-10-07 - Forecasts.md"
+        new.parent.mkdir(parents=True, exist_ok=True)
+        args = podnote.argparse.Namespace(url=None, job_dir=str(self.root), force=True, retranscribe=False)
+        result = {"note": "---\napple_episode_id: '1'\n---\nfirst\n", "text": "Ruth Calder", "model": "model-a"}
+
+        def synthesise(root, base, headers, origin, used):
+            used.append({"chunks": [{"id": 1, "text": result["text"]}], "vocabulary_fixes": 1})
+            used.append({"composed_by": result["model"], "tags": []})
+            return result["note"], []
+        with mock.patch.object(podnote, "STATE", state), mock.patch.object(podnote, "EPISODES", Path("Podcasts")), \
+                mock.patch.object(podnote, "register"), mock.patch.object(podnote, "note_path", lambda root: new), \
+                mock.patch.object(podnote, "validate", lambda note, **kwargs: []), \
+                mock.patch.object(podnote, "synthesise", synthesise), \
+                mock.patch.dict("os.environ", {"PODNOTE_BASE_URL": "http://model"}), mock.patch("builtins.print"):
+            self.assertEqual(0, podnote.run(args))
+            first = vocab_check.note_transcript(self.root)
+            self.assertIn("Ruth Calder", first.read_text())
+            self.assertEqual("model-a", json.loads((self.root / "note-record.json").read_text())["composed_by"])
+            result.update(note="---\napple_episode_id: '1'\n---\nsecond\n", text="Ruth Calder again", model="model-b")
+            with mock.patch.object(podnote, "stage_note_transcript", side_effect=OSError("disk full")):
+                self.assertEqual(1, podnote.run(args))                         # its transcript could not be kept
+            self.assertIn("first", new.read_text())                            # the note, its copy and how it was made stay
+            self.assertEqual(first, vocab_check.note_transcript(self.root))
+            self.assertEqual("model-a", json.loads((self.root / "note-record.json").read_text())["composed_by"])
+            self.assertEqual(0, podnote.run(args))
+            self.assertIn("again", vocab_check.note_transcript(self.root).read_text())
+            self.assertEqual(1, len(list((self.root / "asr").glob("transcript-note-*.json"))))   # the first one removed
+
     def test_model_cache_from_another_transcript_is_set_aside(self):
         with mock.patch.object(podnote, "log"):
             work = podnote.fresh_work_dir(self.root)

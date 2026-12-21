@@ -315,14 +315,18 @@ def front_half(url: str, retranscribe: bool = False, twin_check: bool = False, l
 
 
 def vocabulary_check(root: Path, metadata: dict, language: str) -> dict | None:
-    """The audit-only vocabulary check (vocab_check.py) of the finished transcript, written to
-    asr/vocab-check-v1.json and summarised in the log. It changes nothing and never stops the episode:
-    a failure is logged and the episode goes on."""
+    """The vocabulary check (vocab_check.py) of the finished transcript: written to asr/vocab-check-v1.json
+    and summarised in the log. Run after transcription and again before the note (synthesise), so the
+    glossary is the registry's and names.txt's of the day; the note applies its fixes to its own copy.
+    It never stops the episode: a skip or failure is logged, removes an older report (which would describe
+    another check) and returns None, and the note is written from the transcript as it is."""
+    report_path = root / "asr" / "vocab-check-v1.json"
     try:
         import vocab_check
         transcript = json.loads((root / "asr" / "transcript-v1.json").read_text(encoding="utf-8"))
         entry = podshows.show_for(show_key(metadata)[0])
         if language in UNSPACED:
+            forget(report_path)
             log(f"vocabulary check skipped: {language} is written without spaces between words")
             return None
         names = vocabulary_names(metadata)
@@ -330,13 +334,55 @@ def vocabulary_check(root: Path, metadata: dict, language: str) -> dict | None:
         people = {n for n, source in names if source in ("show notes", "notes, once") and podshows.looks_like_person(n, show)}
         terms = vocab_check.glossary_terms(names, name_rules(language), (entry or {}).get("fixes"), people)
         report = vocab_check.check(transcript.get("chunks") or [], terms, vocab_check.places_for(root),
-                                   str(transcript.get("model") or ""))
-        atomic_write(root / "asr" / vocab_check.REPORT, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+                                   str(transcript.get("model") or ""), language)
+        atomic_write(report_path, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
         log(vocab_check.report_lines(report)[0])
         return report
-    except Exception as error:                     # an audit must never cost the episode
+    except Exception as error:                     # the check must never cost the episode
+        forget(report_path)
         log(f"vocabulary check skipped: {type(error).__name__}: {error}")
         return None
+
+
+def forget(path: Path) -> None:
+    """Remove a file if it can be removed; never raises."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def corrected(transcript: dict, report: dict | None) -> dict:
+    """The transcript with the vocabulary check's fixes made (vocab_check.fixed_chunks), marked with the
+    raw transcript it came from; the transcript as it is when there is nothing to fix."""
+    if not report or not report.get("fixes"):
+        return transcript
+    import vocab_check
+    return {**transcript, "chunks": vocab_check.fixed_chunks(transcript.get("chunks") or [], report["fixes"]),
+            "vocabulary_fixes": len(report["fixes"])}
+
+
+def stage_note_transcript(root: Path, transcript: dict) -> str:
+    """Before a note is written: keep the transcript it was written from when names were fixed in it
+    (vocab_check.note_copy, named by its fingerprint, so an older note's copy stays until the new note's
+    record names the new one), and return the fingerprint for the note's record: the copy's, else the
+    transcript's own."""
+    if not transcript.get("vocabulary_fixes"):
+        return hashlib.sha256((root / "asr" / "transcript-v1.json").read_bytes()).hexdigest()
+    import vocab_check
+    data = (json.dumps(transcript, ensure_ascii=False, indent=2) + "\n").encode()
+    fingerprint = hashlib.sha256(data).hexdigest()
+    copy = vocab_check.note_copy(root, fingerprint)
+    if not (copy.is_file() and hashlib.sha256(copy.read_bytes()).hexdigest() == fingerprint):
+        atomic_write(copy, data.decode())
+    return fingerprint
+
+
+def prune_note_transcripts(root: Path, fingerprint: str | None) -> None:
+    """After the note's record names its transcript: remove the copies kept for earlier notes."""
+    for path in (root / "asr").glob("transcript-note-*.json"):
+        if not fingerprint or path.name != f"transcript-note-{fingerprint[:16]}.json":
+            forget(path)
 
 
 def asr_profile(root: Path, metadata: dict, spoken: str):
@@ -393,6 +439,43 @@ def freeze_profile(root: Path, profile) -> None:
 
 
 # ---------------------------------------------------------------- back half (new, deliberately small)
+
+def note_transcript(root: Path) -> Path:
+    """The transcript the published note was written from (vocab_check.note_transcript), else the
+    transcript as it is."""
+    try:
+        import vocab_check
+        return vocab_check.note_transcript(root)
+    except Exception:                               # the check's module must never cost the note
+        return root / "asr" / "transcript-v1.json"
+
+
+def read_note_transcript(root: Path) -> dict:
+    """The transcript the published note was written from, read once (vocab_check.read_note_transcript),
+    else the transcript as it is ({} when there is none)."""
+    try:
+        import vocab_check
+        return vocab_check.read_note_transcript(root)
+    except Exception:                               # the check's module must never cost the reader
+        try:
+            return json.loads((root / "asr" / "transcript-v1.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+
+def misheard(part: str, suggestions: list[dict], names: list[str] | None = None) -> str:
+    """The section prompt's line on names the speech model may have misheard in this part ("" for none)."""
+    if not suggestions:
+        return ""
+    import vocab_check
+    found = vocab_check.suggestions_for(part, suggestions, names)
+    if not found:
+        return ""
+    return ("Words the speech model may have misheard in this part, each with the name it may be (as the "
+            "episode's names and spelling rules spell it): " + "; ".join(f"\"{s.get('form') or s['text']}\" may be {' or '.join(s['may_be'])}"
+                                                                   for s in found)
+            + ". Write the name only where the passage is about it; otherwise keep the word as it is.\n\n")
+
 
 def sections(transcript: dict) -> list[str]:
     text = " ".join(str(chunk.get("text") or "") for chunk in transcript["chunks"])
@@ -946,7 +1029,7 @@ def short_show_name(show: str) -> str:
     """The show's own name for the ASR context, so a coined name is spelled as the show spells it
     ("PODnomics", not "economics"): the title before any tagline, and only when it is at most
     three words. A longer name is ordinary words the model already spells, and is the kind a host says
-    first ("Welcome to The Rest Is Politics"), which the echo check would take for the context read out.
+    first ("Welcome to The Harbour Is Busy"), which the echo check would take for the context read out.
     "" when there is no usable name."""
     import unicodedata
     name = " ".join(INVISIBLE.sub("", unicodedata.normalize("NFC", str(show or ""))).split())
@@ -988,10 +1071,19 @@ def fresh_work_dir(root: Path, context: str = "") -> Path:
     return work
 
 
-def synthesise(root: Path, base_url: str, headers: dict, origin: dict | None = None) -> tuple[str, list[str]]:
+def synthesise(root: Path, base_url: str, headers: dict, origin: dict | None = None,
+               used: list | None = None) -> tuple[str, list[str]]:
+    """The note for a job. used, when given, receives the transcript the note was written from (names
+    fixed) and then the record fields describing how the note was made, for run() to keep and record
+    only once the note is written (a failed re-make must not describe itself in the published note's
+    record); without it the fields are recorded at once."""
     metadata = json.loads((root / "source" / "resolved-episode-v1.json").read_text(encoding="utf-8"))
-    transcript = json.loads((root / "asr" / "transcript-v1.json").read_text(encoding="utf-8"))
     spoken = str(metadata.get("language") or episode_language(metadata)[0])
+    raw = json.loads((root / "asr" / "transcript-v1.json").read_text(encoding="utf-8"))
+    vocabulary = vocabulary_check(root, metadata, spoken) or {}
+    transcript = corrected(raw, vocabulary)          # names fixed; the transcript on disk never changes
+    if used is not None:
+        used.append(transcript)
     language = languages.name(spoken)
     scale = 1.0 if spoken == languages.DEFAULT else OTHER_LANGUAGE_TOKENS
     # A note not in English: the language is said in a system message and again after the text, and
@@ -1014,13 +1106,18 @@ def synthesise(root: Path, base_url: str, headers: dict, origin: dict | None = N
     sponsors = list(dict.fromkeys(sponsors_in(str(metadata.get("episode_description") or ""))
                                   + podshows.active_advertisers(entry, metadata.get("published") or "")))
     description = clean_description(str(metadata.get("episode_description") or ""), drop=sponsors)
-    introduced = self_introductions(transcript, str(metadata.get("show", "")))
+    introduced = self_introductions(raw, str(metadata.get("show", "")))   # what was heard, not what was fixed
     if metadata.get("self_introductions") != introduced:       # evidence of who hosts, for the registry
         metadata["self_introductions"] = introduced
         atomic_write(root / "source" / "resolved-episode-v1.json", json.dumps(metadata, ensure_ascii=False, indent=2))
     advertisers = (f" This episode's advertisers, named in its show notes, are {', '.join(sponsors)}: a passage "
                    "promoting any of them is an advert, so skip it." if sponsors else "")
-    work = fresh_work_dir(root, json.dumps([regular, cohosts, sponsors, description, spoken], ensure_ascii=False))
+    suggestions = vocabulary.get("suggestions") or []
+    listed = [t["name"] for t in vocabulary.get("terms") or []]
+    lines = [misheard(part, suggestions, listed) for part in parts]
+    sent = hashlib.sha256(json.dumps([c.get("text") for c in transcript.get("chunks") or []], ensure_ascii=False).encode()).hexdigest()
+    work = fresh_work_dir(root, json.dumps([regular, cohosts, sponsors, description, spoken, sent, lines,
+                                            metadata.get("show", ""), metadata.get("episode", "")], ensure_ascii=False))
     hosts = (", ".join(regular) + (f" (and, on some episodes, co-host {', '.join(cohosts)})" if cohosts else "")
              if regular or cohosts else "not known - refer to them as 'the host' and never guess a surname")
     problems: list[str] = []
@@ -1043,7 +1140,8 @@ def synthesise(root: Path, base_url: str, headers: dict, origin: dict | None = N
                 try:
                     notes, finish = ask(base_url, headers, SECTION_PROMPT.format(
                         n=index, total=len(parts), show=metadata.get("show", ""), hosts=hosts, episode=metadata.get("episode", ""),
-                        description=description, advertisers=advertisers, language=language, text=part) + remind,
+                        description=description, advertisers=advertisers, language=language, text=part,
+                        misheard=lines[index - 1]) + remind,
                         round(SECTION_MAX_TOKENS * scale), system)
                 except requests.exceptions.RequestException as error:
                     # The server is down or unreachable: stop now rather than write a note of error
@@ -1171,8 +1269,11 @@ def synthesise(root: Path, base_url: str, headers: dict, origin: dict | None = N
         f"language: {spoken}",
         f"duration: {round(duration)}" if duration else "",               # seconds
         "---", ""] if line != ""] + [""])
-    write_record(root, composed_by=MODEL, tags=tags, tag_suggestions=missing,   # completion is stamped after the write
-                 language=spoken, language_slips=slips)
+    made = dict(composed_by=MODEL, tags=tags, tag_suggestions=missing, language=spoken, language_slips=slips)
+    if used is not None:                           # recorded by run() with the note, once it is written
+        used.append(made)
+    else:
+        write_record(root, **made)
     strip = [part for part in (f"**{metadata['show']}**" if metadata.get("show") else "",
                                metadata.get("published") or "",
                                f"⏱ {listening_time(duration)}" if listening_time(duration) else "",
@@ -1434,15 +1535,16 @@ def run(args: argparse.Namespace) -> int:
             print(f"note already exists (use --force to overwrite): {target}")
             results.emit("EXISTS", f"{target}")
             return 0
+        used: list = []                            # the transcript the note is written from (names fixed)
         if os.environ.get("PODNOTE_BASE_URL"):     # any OpenAI-compatible endpoint; no model load/unload
             note, problems = synthesise(root, os.environ["PODNOTE_BASE_URL"].rstrip("/"),
-                                        {"Authorization": f"Bearer {os.environ.get('PODNOTE_API_KEY', '')}"}, origin)
+                                        {"Authorization": f"Bearer {os.environ.get('PODNOTE_API_KEY', '')}"}, origin, used)
         else:                                      # local oMLX: the arbiter loads MODEL and always unloads it
             import omlx_client
             from model_arbiter import local_model_session
             with local_model_session(root.name, "podnote", state_root=CACHE / "model-arbiter",
                                      model=MODEL, operation="podnote") as config:
-                note, problems = synthesise(root, config["base_url"], omlx_client.headers(config), origin)
+                note, problems = synthesise(root, config["base_url"], omlx_client.headers(config), origin, used)
 
         if problems:                               # any failed part fails the note; the old one stays
             write_record(root, failed=problems)
@@ -1452,6 +1554,12 @@ def run(args: argparse.Namespace) -> int:
         if issues:                                 # the check decides; nothing invalid is written
             write_record(root, failed=issues)
             results.emit("STOPPED", "note fails the metadata check: " + ", ".join(issues))
+            return 1
+        try:                                       # its transcript is kept before the note is written
+            transcript_sha = stage_note_transcript(root, used[0]) if used else None
+        except Exception as error:
+            write_record(root, failed=[f"could not keep the note's transcript: {error}"])
+            results.emit("STOPPED", f"could not keep the note's transcript: {error}")
             return 1
         unchanged = lambda text: re.sub(r'(?m)^updated: .*$', "", text)
         if not (target.is_file() and unchanged(target.read_text(encoding="utf-8")) == unchanged(note)):
@@ -1463,8 +1571,11 @@ def run(args: argparse.Namespace) -> int:
             (STATE / "superseded-notes").mkdir(parents=True, exist_ok=True)   # one note per episode
             os.replace(earlier, STATE / "superseded-notes" / f"{earlier.stem} {time.strftime('%Y%m%d-%H%M%S')}.md")
             print(f"SUPERSEDED: {earlier.name}")
-        write_record(root, skill_version=SKILL_VERSION, written=utc_now(), note=str(target), failed=[],
-                     note_sha256=hashlib.sha256(target.read_text(encoding="utf-8").encode()).hexdigest())
+        write_record(root, **(used[1] if len(used) > 1 else {}),
+                     skill_version=SKILL_VERSION, written=utc_now(), note=str(target), failed=[],
+                     note_sha256=hashlib.sha256(target.read_text(encoding="utf-8").encode()).hexdigest(),
+                     transcript_sha256=transcript_sha)
+        prune_note_transcripts(root, transcript_sha)
         register(root, target)
         results.emit("NOTE", f"{target}")
         results.emit("STATUS", "complete")

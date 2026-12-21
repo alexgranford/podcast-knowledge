@@ -117,7 +117,7 @@ with the single line it prints:
 | "<show> is in <language>" (also the answer to the monitor's language question, which only the admin is asked) | `<python> <skill-dir>/scripts/podshows.py language <show> = <language>` |
 | "which speech model does <show> use?" | `<python> <skill-dir>/scripts/podshows.py asr <show>` (shows the choice and why; transcribes nothing) |
 | "transcribe <show> with <profile>" / "… for <language> only" / "back to the default" (admin) | `<python> <skill-dir>/scripts/podshows.py asr <show> = <profile> [for <language>]` (`= default` clears it). Profiles are in `references/current/asr-profiles-v1.json`; a profile whose model cannot take a language is refused, never swapped for another model. |
-| "which names might the transcript have wrong?" / "vocabulary check for <episode>" | `<python> <skill-dir>/scripts/vocab_check.py <cache>/jobs/<job id>` (report only: suspects to look at, never corrections; written after every transcription) |
+| "which names might the transcript have wrong?" / "vocabulary check for <episode>" | `<python> <skill-dir>/scripts/vocab_check.py <cache>/jobs/<job id>` (the latest check: suspects, proposed fixes for the note's copy and proposed suggestions for the note model; written after every transcription and before every note; what a published note used is its kept copy) |
 
 The admin can also choose what reaches them from the shows they follow (both commands take several shows,
 separated by `; `, and change none if one is not found):
