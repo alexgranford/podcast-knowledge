@@ -42,7 +42,7 @@ scripts/podnote.py "<url>" --force --retranscribe       # transcribe again (the 
   - a names list read out mid-speech, or a context of one name, cannot be told from speech naming those people, and is kept;
   - an answer looping over the names in another order is caught only when it is also too short;
   - another proper name the notes stress (a place, a product, a book) can be included.
-- **Record** — each accepted window keeps `asr_hint`: `sent`, `dropped: <why>`, `none` (no reliable name) or `not sent: <why>` (the ASR profile's model takes no hint), followed by `; looped: cut into N pieces` when the window had to be cut (below). Records from before 6.6 say `used` for `sent`, and from before 6.1 can also hold `used (shorter hint)`.
+- **Record** — each accepted window keeps `asr_hint`: `sent`, `dropped: <why>`, `none` (no reliable name) or `not sent: <why>` (the ASR profile's model takes no hint), followed by `; looped: cut into N pieces` or `; short (<why>): cut into N pieces` when the window had to be cut (below), and `; N still short` when some pieces were still short at the smallest size. Records from before 6.6 say `used` for `sent`, and from before 6.1 can also hold `used (shorter hint)`.
 
 **Vocabulary check and name fixes (6.7):**
 
@@ -63,6 +63,14 @@ scripts/podnote.py "<url>" --force --retranscribe       # transcribe again (the 
 - **The check** — every answer, with or without a context, is measured: the share of its words inside six-word passages that occur five or more times. At 10% or more it is a loop. Over 845 saved windows the 11 looped ones measured 62% to 100% and no other more than 2%; a stutter, a chorus or a catchphrase stays far below.
 - **The remedy** — the same audio loops the same way, so asking again does not help. A looping answer with a context is asked for again without it, as for a read-back. One that loops without it is cut in two at the pause nearest the middle, so no word is cut, and each half is transcribed alone; a half that loops is cut again, and so on down to pieces of about 30 seconds (a 69-second stretch looped where both of its halves did not). The pieces become one answer for the window.
 - **Failure** — a stretch under a minute that still loops stops the episode with `the speech model keeps looping on N seconds of audio, at T s in the window, even cut into pieces`; no looped text is kept.
+
+**Too few words (6.7):**
+
+- **What happens** — a speech model can return a sentence for a quarter of an hour of talk (a 14-minute window came back as 14 words). The coverage check does not see it when one segment spans the window. Before 6.7 this was caught only in answers asked with the names hint; a model that takes no hint (Cohere) was never checked.
+- **The check** — every answer, with the names hint or without, is measured against the speech VAD found in its audio, not the audio's length, so audio VAD classes as non-speech (music, silence) does not count against it: under 40 words per minute of speech is too short. Less than half a minute of speech is never judged. Scripts written without spaces (Chinese, Japanese, Thai…) count one word per two characters. Over 950 saved windows the slowest measured 91 words per minute of speech, most 150–220; none of 1,017 accepted windows (Qwen and Cohere) would have been caught.
+- **The remedy** — a short answer asked with the names is asked again without them; one still short is asked for again in pieces, as for a loop: cut in two at the pause nearest the middle (else the middle), each half cut again while it is still short, down to the same limits. A piece with no speech is not sent.
+- **Never worse than the answer** — the short answer is kept whole when the window is too small to cut, when a piece fails (a loop that survives the cuts, a failed cut), or when the pieces together have fewer words, loop, or miss speech; the record says why (`short (<why>): <reason>, kept whole`). Shortage alone never stops an episode.
+- **Still short** — a piece still short at the smallest size is kept as answered and counted in the window's record (`; N still short`) and logged.
 
 **Caches:**
 

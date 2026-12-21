@@ -15,6 +15,7 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- **Too few words for the speech is caught in every answer.** A speech model can drop the speech and return a sentence for a whole window; this was caught only in answers asked with the names hint, so a model that takes no hint (Cohere) was never checked. Every answer, with the hint or without, is now measured against the speech VAD found in its audio (under 40 words per minute of speech, from half a minute of speech; characters counted for scripts without spaces) and a short one is asked for again in pieces, as for a loop. The answer is kept whole whenever the pieces are no better (fewer words, a loop, missed speech, a failed cut), so shortage never stops an episode; a piece still short at the smallest size is kept and counted in the window's record. None of 1,017 saved windows (slowest 91 words per minute of speech) would have been caught.
 - **An answer left on disk by a crash is checked before it is kept.** The speech model's answer is written before the loop and read-back checks run; an interrupted attempt's answer was accepted unchecked. Now it is checked against the context that answer was asked with (recorded before each request, `raw/*.prompts.json`), and one that fails, or whose context was not recorded (an attempt begun before 6.7), is asked for again within the same attempt, so it never uses up the window's attempts.
 
 ## [6.6.0] - 2026-12-21

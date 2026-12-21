@@ -427,6 +427,95 @@ class LoopTests(TranscriptionFixture):
         self.assertEqual("none; looped: cut into 4 pieces", self.accepted()["asr_hint"])
         self.assertEqual(7, len(self.calls))                               # the window, two halves, four quarters
 
+    def test_too_few_words_for_the_speech_is_asked_for_again_in_pieces(self) -> None:
+        from unittest import mock
+        import podcast_transcription
+        many = " ".join(f"word{n}" for n in range(30))
+        runner = self.runner_with(lambda prompt, duration: "Hello." if duration > 1.5 else many)
+        with mock.patch.object(podcast_transcription, "SHORT_MIN_SPEECH_MS", 500), \
+                mock.patch.object(podcast_transcription, "SHORT_WORDS", 600), \
+                mock.patch.object(podcast_transcription, "LOOP_MIN_MS", 0):
+            self.assertEqual("transcript_assembled", runner.run_all()["status"])
+        hint = self.accepted()["asr_hint"]
+        self.assertTrue(hint.startswith("none; short (1 word for "), hint)
+        self.assertTrue(hint.endswith(": cut into 2 pieces"), hint)
+        self.assertEqual(3, len(self.calls))
+
+    def test_a_piece_still_short_at_the_smallest_size_is_kept_and_counted(self) -> None:
+        from unittest import mock
+        import podcast_transcription
+        runner = self.runner_with(lambda prompt, duration: "Hello.")
+        with mock.patch.object(podcast_transcription, "SHORT_MIN_SPEECH_MS", 300), \
+                mock.patch.object(podcast_transcription, "SHORT_WORDS", 600), \
+                mock.patch.object(podcast_transcription, "LOOP_MIN_MS", 0), \
+                mock.patch.object(podcast_transcription, "LOOP_CUTS", 2):
+            self.assertEqual("transcript_assembled", runner.run_all()["status"])
+        self.assertTrue(self.accepted()["asr_hint"].endswith("; 4 still short"), self.accepted()["asr_hint"])
+        self.assertEqual(7, len(self.calls))                               # the window, two halves, four quarters
+        self.assertEqual("Hello. Hello. Hello. Hello.", self.accepted()["text"])
+
+    def test_a_short_answer_whose_pieces_loop_is_kept_whole(self) -> None:
+        from unittest import mock
+        import podcast_transcription
+        runner = self.runner_with(lambda prompt, duration: "Thanks for listening." if duration > 1.5 else self.LOOP)
+        with mock.patch.object(podcast_transcription, "SHORT_MIN_SPEECH_MS", 500), \
+                mock.patch.object(podcast_transcription, "SHORT_WORDS", 600), \
+                mock.patch.object(podcast_transcription, "LOOP_MIN_MS", 0), \
+                mock.patch.object(podcast_transcription, "LOOP_CUTS", 1):
+            self.assertEqual("transcript_assembled", runner.run_all()["status"])
+        self.assertEqual("Thanks for listening.", self.accepted()["text"])
+        self.assertIn("pieces failed (asr_window_looped), kept whole", self.accepted()["asr_hint"])
+
+    def test_pieces_with_fewer_words_leave_the_answer_whole(self) -> None:
+        from unittest import mock
+        import podcast_transcription
+        runner = self.runner_with(lambda prompt, duration: "Thanks for listening, everyone." if duration > 1.5 else "Hm.")
+        with mock.patch.object(podcast_transcription, "SHORT_MIN_SPEECH_MS", 500), \
+                mock.patch.object(podcast_transcription, "SHORT_WORDS", 600), \
+                mock.patch.object(podcast_transcription, "LOOP_MIN_MS", 0), \
+                mock.patch.object(podcast_transcription, "LOOP_CUTS", 1):
+            runner.run_all()
+        self.assertEqual("Thanks for listening, everyone.", self.accepted()["text"])
+        self.assertIn("pieces had fewer words, kept whole", self.accepted()["asr_hint"])
+
+    def test_a_short_window_too_small_to_cut_is_kept_whole(self) -> None:
+        from unittest import mock
+        import podcast_transcription
+        runner = self.runner_with(lambda prompt, duration: "Thanks.")
+        with mock.patch.object(podcast_transcription, "SHORT_MIN_SPEECH_MS", 500), \
+                mock.patch.object(podcast_transcription, "SHORT_WORDS", 600), \
+                mock.patch.object(podcast_transcription, "LOOP_MIN_MS", 5000):
+            runner.run_all()
+        self.assertIn("too short to cut, kept whole", self.accepted()["asr_hint"])
+        self.assertEqual(1, len(self.calls))
+
+    def test_enough_words_or_too_little_speech_is_never_short(self) -> None:
+        import podcast_transcription as pt
+        window = {"duration_ms": 600000, "speech_segments_ms": [[0, 600000]]}
+        self.assertEqual("", pt.short_failure({"text": " ".join(["w"] * 400)}, window))
+        self.assertEqual("14 words for 10.0 minutes of speech", pt.short_failure({"text": " ".join(["w"] * 14)}, window))
+        self.assertEqual("", pt.short_failure({"text": "Hi."}, {"duration_ms": 600000, "speech_segments_ms": [[0, 20000]]}))
+        self.assertEqual("", pt.short_failure({"text": "", "finish_reason": "no_speech"}, window))
+        self.assertEqual("", pt.short_failure({"text": "你好" * 400}, window))          # 800 characters: 400 words
+        self.assertTrue(pt.short_failure({"text": "你好" * 20}, window))
+        self.assertEqual("1 word for 10.0 minutes of speech", pt.short_failure({"text": "你好 。 ！"}, window))   # marks are no words
+        self.assertEqual("", pt.short_failure({"text": "Hi."}, {"duration_ms": 600000, "speech_segments_ms": [[0, 29999]]}))
+        self.assertTrue(pt.short_failure({"text": "Hi."}, {"duration_ms": 600000, "speech_segments_ms": [[0, 30000]]}))
+        self.assertTrue(pt.short_failure({"text": "Hi.", "segments": []}, {"duration_ms": 600000}))   # no VAD record: the audio
+
+    def test_a_short_answer_left_by_a_crash_is_asked_for_again(self) -> None:
+        import podcast_transcription as pt
+        with tempfile.TemporaryDirectory() as folder:
+            raw = Path(folder) / "a.json"
+            raw.write_text(json.dumps({"text": "Hello."}))
+            pt.prompts_path(raw).write_text(json.dumps({"prompts": []}))
+            window = {"duration_ms": 600000, "speech_segments_ms": [[0, 600000]]}
+            self.assertIn("minutes of speech", pt.recovered_failure(raw, window))
+            pt.prompts_path(raw).write_text(json.dumps({"prompts": [], "pieced": True}))
+            self.assertEqual("", pt.recovered_failure(raw, window))                 # already cut: kept
+            pt.prompts_path(raw).write_text(json.dumps({"prompts": ["Ruth Calder"]}))
+            self.assertIn("minutes of speech", pt.recovered_failure(raw, window))      # hinted: the same check
+
     def test_a_clean_answer_is_never_cut(self) -> None:
         self.runner_with(lambda prompt, duration: "A complete fixture transcript.").run_all()
         self.assertEqual(1, len(self.calls))
@@ -485,12 +574,12 @@ class PureTests(unittest.TestCase):
     """Checks that need neither ffmpeg nor the speech-detection runtime, so they run everywhere."""
 
     def test_hint_failure(self) -> None:
-        window = {"duration_ms": 14 * 60000}
+        window = {"duration_ms": 14 * 60000, "speech_segments_ms": [[0, 14 * 60000]]}
         names = NameHintTests.HINT
         speech = " ".join(f"word{i}" for i in range(2000))
         self.assertEqual("", hint_failure({"text": speech}, window, names))
-        self.assertEqual("14 words for 14.0 minutes", hint_failure({"text": " ".join(["w"] * 14)}, window, names))
-        self.assertEqual("14 words for 14.0 minutes", hint_failure({"text": "Arthur Doyle, Rowan Ellis. " * 3 + "w w"}, window, names))
+        self.assertEqual("14 words for 14.0 minutes of speech", hint_failure({"text": " ".join(["w"] * 14)}, window, names))
+        self.assertEqual("14 words for 14.0 minutes of speech", hint_failure({"text": "Arthur Doyle, Rowan Ellis. " * 3 + "w w"}, window, names))
         # the names read out word for word before the speech, perhaps after a filler word
         self.assertEqual("the transcript reads the hint out", hint_failure({"text": names + " " + speech}, window, names))
         self.assertEqual("the transcript reads the hint out", hint_failure({"text": "Um. " + names + ". " + speech}, window, names))
