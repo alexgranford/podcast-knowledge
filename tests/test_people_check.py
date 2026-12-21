@@ -103,6 +103,37 @@ class AcceptTests(unittest.TestCase):
         known = person("Matt Kerr", "Harbourlight game developer", evidence=[*sources, hit("Matt Kerr", "a chef")])
         self.assertEqual("", people.accept(known, correct("Mark Kerr", "E1", "E2", "E3"))[0])
 
+    def test_the_name_as_heard_counts_in_every_source(self):
+        who = person("Orla Marlow", "Trade Secretary", evidence=[
+            hit("Orla Marlow", "politician", "https://example.org/1"), hit("Orla Marlow", "Trade Secretary since 2021", "https://example.org/2"),
+            hit("Orla M. Marlow", "Trade Department", "https://example.org/3")])
+        self.assertEqual(("confirmed", "Orla Marlow"), people.accept(who, correct("Orla M. Marlow", "E3"))[:2])
+        self.assertEqual("", people.accept(who, correct("Orla M. Marlow"))[0])                  # it must cite something
+
+    def test_initials_are_one_name_however_written(self):
+        for heard, right in (("JD Marlow", "J. D. Marlow"), ("J.D. Marlow", "JD Marlow")):
+            who = person(heard, "harbour master", evidence=[hit(right, "harbour master")])
+            self.assertEqual(("confirmed", heard), people.accept(who, correct(right, "E1"))[:2])
+
+    def test_initials_and_titles_never_ease_a_correction(self):
+        role = "Harbourland economist"
+        who = person("J. D. Marlow", role, evidence=[hit("JD Marlowe", role)])
+        self.assertEqual("", people.accept(who, correct("JD Marlowe", "E1"))[0])
+        who = person("J. D. Marlow", role, evidence=[hit("J. P. Marlow", role)])
+        self.assertEqual("", people.accept(who, correct("J. P. Marlow", "E1"))[0])
+        who = person("JD Marlow", role, evidence=[hit(n, role, f"https://example.org/{n}") for n in ("JD Marlowe", "J. D. Marlowe", "JD Marlow")])
+        self.assertEqual("", people.accept(who, correct("JD Marlowe", "E1"))[0])
+        who = person("President Marlow", "Harbourland", evidence=[hit("Marlowe", "Harbourland president")])
+        self.assertEqual("", people.accept(who, correct("Marlowe", "E1"))[0])
+        who = person("Lady Bird", "campaigner", evidence=[hit("Larry Bird", "a player")])
+        self.assertEqual("", people.accept(who, correct("Larry Bird", "E1"))[0])
+
+    def test_unsure_yet_sources_on_the_subject_agree(self):
+        pages = [hit("Orla Marlow", "on the harbour plan", f"https://example.org/{n}") for n in range(3)]
+        self.assertEqual("confirmed", people.accept(person("Orla Marlow", about="harbour plan", evidence=pages), {"action": "unsure"})[0])
+        self.assertEqual("", people.accept(person("Orla Marlow", about="harbour plan", evidence=pages[:2]), {"action": "unsure"})[0])
+        self.assertEqual("", people.accept(person("Orla Marlow", about="model prices", evidence=pages), {"action": "unsure"})[0])
+
     def test_a_page_counts_once(self):
         source = hit("Mark Kerr", "former Harbourlight game developer")
         who = person("Matt Kerr", "Harbourlight game developer", evidence=[source, dict(source, title="Mark Kerr again")])
@@ -176,6 +207,14 @@ class RespellTests(unittest.TestCase):
                 role = "founder of Marlow Group" if name == "Marlow Reed" else "Harbour Trade Minister"
                 return {"people": [{"id": "P1", "kind": "person", "name": name, "role": role, "action": "unsure"}]}
         self.assertEqual([], people.tidy({"works": 42})["works"])
+        class Two:
+            def ask(self, prompt, limit=2500):
+                return {"people": [{"id": "P1", "kind": "person", "name": "", "action": "correct", "correct": "Tobias Marlow", "evidence": ["E1"]}]}
+        look = dict(wikipedia=lambda q, n: [], wiki_url=str, web=lambda q, n: [hit("Tobias Marlow", "President of Harbourland")])
+        found = people.check(["President Marlow"], "", "", {}, Two(), **look)
+        self.assertEqual([("President Marlow", "confirmed")], [(p["name"], p["status"]) for p in found["people"]])
+        self.assertEqual([], people.check(["Marlow"], "", "", {}, Two(), hosts=["Tobias Marlow"], **look)["people"])
+        self.assertEqual(["Lantern's CEO"], people.check(["Lantern's CEO"], "", "", {}, Two(), **look)["others"])
         for name, kept in (("Marlow Reed", "Marlow Reed"), ("Harbour Trade Minister Rowan", "Rowan")):
             found = people.check([name], "", "", {}, One(), wikipedia=lambda q, n: [], wiki_url=str, web=lambda q, n: [])
             self.assertEqual(kept, found["people"][0]["name"])

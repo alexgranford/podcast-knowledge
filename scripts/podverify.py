@@ -1174,7 +1174,7 @@ def people_pass(text: str, body: str, transcript: str, description: str, model) 
     show = str(front.get("show") or "")
     known = people_check.load(podnote.STATE / "people.json").get(show, {})
     found = people_check.check(named, transcript, f"{front.get('episode') or ''}\n{description}",
-                               known, model, wikipedia=wikipedia, wiki_url=wiki_url, web=web)
+                               known, model, wikipedia=wikipedia, wiki_url=wiki_url, web=web, hosts=hosts)
     found["fixes"] = people_check.fixes(found["people"], f"{body}\n{transcript}", hosts)
     found["show"] = show
     return found
