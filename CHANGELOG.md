@@ -2,6 +2,22 @@
 
 Each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [6.7.1] - 2026-12-21
+
+### Added
+
+- **Every person a note names is checked against outside sources.** Who they are is read from the transcript, then the spelling is looked up in the show notes, Wikipedia and a web search for the name with that role. A correction is made everywhere in the note, the credit of each quote included, and only when the source fits who the person is. The digest reads the same corrections.
+- **A name nothing confirms is said to be so,** in a "Names not confirmed" section, instead of looking certain.
+- **Confirmed names are remembered per show** (`people.json`), so they are right next time without a search.
+- **`podverify.py --names "<note>"`** checks only the people's names of a note already verified.
+
+### Fixed
+
+- **A name ending in s lost it** before it was looked up ("Rhodes" as "Rhode"), so it was checked wrongly and its correction never matched the note.
+- **An empty or partial answer counted as a check.** Names and works the model leaves out are asked about again, and names that still could not be checked are listed in the verification log.
+- **Quote credits never received a name's correction.** They were read before the names were corrected.
+- **The summary was read to the end of the note,** so names and claims were also taken from the reference list and the footnotes.
+
 ## [6.7.0] - 2026-12-21
 
 ### Added

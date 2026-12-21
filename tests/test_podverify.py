@@ -91,10 +91,17 @@ class FakeModel:
 
     def ask(self, prompt, limit=2500):
         self.prompts.append(prompt)
+        if prompt.startswith("Below are names"):               # the people check has its own tests: none of these are people
+            import re
+            return {"people": [{"id": key, "kind": "other"} for key in re.findall(r"(?m)^(P\d+): ", prompt)]}
         if prompt.startswith("Below are the summary"):
             return self.inventory
         if prompt.startswith("You are checking names"):
-            return self.verdict
+            import re
+            asked = {name: key for key, name in re.findall(r"(?m)^(N\d+): (.+)$", prompt)}      # "N1" is the guest, wherever listed
+            given = [{**item, "id": asked.get("Tobias Marlough")} for item in self.verdict.get("names", [])]
+            kept = [{"id": key, "action": "keep"} for key in asked.values() if self.verdict and all(key != g["id"] for g in given)]
+            return {**self.verdict, "names": given + kept} if self.verdict else {}
         return self.claims
 
 

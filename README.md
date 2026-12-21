@@ -286,6 +286,7 @@ flowchart TB
 | request | `app.sqlite3`, table `requests` | one time a person asked for an episode | `podqueue.py` | always; nothing prunes it yet |
 | message | `app.sqlite3`, table `outbox` | one message to one person | `podqueue.py` | always; nothing prunes it yet |
 | digest entry | `app.sqlite3`, table `digested` | one episode covered by one person's themes digest | `poddigest.py` | always; nothing prunes it yet |
+| confirmed name | `people.json` | one person a show has named, as a source spells them, with how they were misheard | `podverify.py` | the latest 400 a show |
 | digest group | `digests.json` | one set of shows with a digest of its own: name, days, time, days to skip, folder, knowledge folder, reader, tags | `poddigest.py group` | until you remove it |
 | feed watch | `monitor-state.json` | one watched feed, playlist or channel: the Apple show id, or `youtube:<playlist or channel id>` | `podmonitor.py` | while the show is followed |
 | job | `PODNOTE_CACHE/jobs/<job id>/` | one source copy of an episode: `podcast-<id>` or `youtube-<id>` | `podnote.py`, `podverify.py` | `PODNOTE_KEEP_DAYS` after last use |

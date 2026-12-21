@@ -36,6 +36,24 @@ NAMES
 WORKS
 {works}"""
 
+PEOPLE_PROMPT = """Below are names from podcast notes made from automatic transcription, each with the words around it in the transcript. The spelling may be wrong; do not correct it.
+
+For each: "kind" is "person" for a real, individual human being or their online nickname, otherwise "other" (a company, product, software model, place, group, book, headline, fictional character, or a phrase that is not a name). For a person, "name" is the personal name inside the entry exactly as spelled there, without titles or employers, and "role" is who the episode says they are, in 2 to 8 words: their job, organisation, field or what they are known for ("Lantern Labs founder", "historian of Rome"). Use ONLY the words given, never your own knowledge; an organisation joined to the name counts ("Lantern Labs's Mira Holt" gives "Lantern Labs"); leave "role" empty when they do not say. "about" is the subject being discussed there, in 2 to 5 words ("AI regulation").
+
+Answer for EVERY id. Reply with JSON only:
+{{"people": [{{"id": "P1", "kind": "person|other", "name": "...", "role": "...", "about": "..."}}]}}
+
+{people}"""
+
+PEOPLE_VERDICT_PROMPT = """People named in a podcast, spelled as an automatic transcription heard them. For each, decide from the numbered evidence how the name is spelled. Use ONLY that evidence, never your own knowledge.
+
+"keep": the evidence is about this same person and spells the name exactly as heard. "correct": the evidence is about this same person (the same job, organisation or field as the episode says) and spells the name differently; give that spelling exactly as the evidence has it in "correct". "other": the evidence shows this is not a person at all but a place, body, product or the like. "unsure": anything else, such as evidence about someone else with a similar name, or none about this person. A name that sounds the same is not enough: what they do must fit, and when the episode does not say who they are, the evidence must fit the subject. Cite the evidence ids you relied on.
+
+Answer for EVERY id. Reply with JSON only:
+{{"people": [{{"id": "P1", "action": "keep|correct|other|unsure", "correct": "...", "evidence": ["E1"]}}]}}
+
+{people}"""
+
 CLAIMS_PROMPT = """Check each claim from a podcast against the numbered evidence snippets given for it. Use ONLY the evidence, never your own knowledge.
 
 Evidence counts only if it is about the same subject, people and period as the claim; evidence about another year, country, person or event does not count. Verdicts: "supported" (relevant evidence confirms it; spoken figures are approximate, so a figure within rounding or about a tenth of the source's counts as confirmed — "about 20%" against "19%" is supported), "disputed" (relevant evidence plainly contradicts it: the opposite fact, or a materially different figure for the same thing and period), "not_checkable" (no relevant evidence). Cite the evidence ids you relied on in "evidence". One short line of reason, without evidence ids.

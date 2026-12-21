@@ -173,7 +173,13 @@ def spoken(root: Path) -> str:
             transcript = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         except (OSError, ValueError):
             transcript = {}
-    return " ".join(str(chunk.get("text") or "") for chunk in transcript.get("chunks", []))
+    text = " ".join(str(chunk.get("text") or "") for chunk in transcript.get("chunks", []))
+    try:                                            # and the people's names the validation pass corrected since
+        import people_check
+        fixed = json.loads((root / "verify-record.json").read_text(encoding="utf-8")).get("name_fixes")
+        return people_check.respell(text, fixed) if isinstance(fixed, dict) else text
+    except Exception:
+        return text
 
 
 def collect(shows: dict[str, dict], since: dict[str, str], until: str, covered: set[str]) -> list[dict]:

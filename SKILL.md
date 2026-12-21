@@ -1,7 +1,7 @@
 ---
 name: podcast-knowledge
 description: Use when the user sends an Apple Podcasts or YouTube episode link, a show to follow, or a title search, and wants a knowledge note in Markdown (for example in an Obsidian vault), in the episode's own language.
-version: 6.7.0
+version: 6.7.1
 required_environment_variables:
   - name: OMLX_BASE_URL
     prompt: Address of the model server (oMLX or any OpenAI-compatible server), e.g. http://<host>:8000
@@ -278,10 +278,13 @@ the queue line.
 1. Never edit a produced note. Never retry an episode by hand unless asked: the queue already retries
    what a later try may fix (podnote's `RETRY: later`, at 1, 3, 6 and 12 hours) and reports the final
    verdict itself; anything else fails at once. `RETRY: no` is final: a retry would transcribe the whole episode again. Check the queue state before promising a retry.
-2. A recurring misheard name that is wrong in every show, or a sponsor phrase that slips through →
+2. A person's name is wrong in one note → `<python> <skill-dir>/scripts/podverify.py --names "<note path>"` (the admin's request
+   only; run once). It checks every person named against outside sources and corrects the note; what nothing confirms is listed
+   under "Names not confirmed". Never guess a spelling yourself.
+3. A recurring misheard name that is wrong in every show, or a sponsor phrase that slips through →
    (the admin's to approve: it changes every show's notes) one line in `names.txt`, which lives in the state folder (`$PODNOTE_STATE/names.txt`), not in the skill
    folder. Hosts belong to the show registry (above), not to `names.txt`.
-3. For an interrupted manual run, stop only its identified process tree, not other workers; follow the pause/stop procedure above for the scheduled queue.
+4. For an interrupted manual run, stop only its identified process tree, not other workers; follow the pause/stop procedure above for the scheduled queue.
 
 When the skill itself is changed, README.md (including its **Data model**) and this file change in the same
 commit, so the documentation never trails the code. This skill is developed in its own repository and
