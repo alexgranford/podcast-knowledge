@@ -41,7 +41,7 @@ scripts/podnote.py "<url>" --force --retranscribe       # transcribe again (the 
   - a names list read out mid-speech, or a context of one name, cannot be told from speech naming those people, and is kept;
   - an answer looping over the names in another order is caught only when it is also too short;
   - another proper name the notes stress (a place, a product, a book) can be included.
-- **Record** — each accepted window keeps `asr_hint`: `used`, `dropped: <why>` or `none`, followed by `; looped: cut into N pieces` when the window had to be cut (below); records from before 6.1 can also hold `used (shorter hint)`.
+- **Record** — each accepted window keeps `asr_hint`: `sent`, `dropped: <why>`, `none` (no reliable name) or `not sent: <why>` (the ASR profile's model takes no hint), followed by `; looped: cut into N pieces` when the window had to be cut (below). Records from before 6.6 say `used` for `sent`, and from before 6.1 can also hold `used (shorter hint)`.
 
 **Repetition loops:**
 
@@ -106,7 +106,7 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
 **The show registry** (`podshows.py`, `PODNOTE_STATE/shows.json`):
 
 - **Holds** every show ever processed, keyed by its Apple show id, or `yt:<channel id>` for a show only on YouTube.
-- **Keeps** facts about the show only: folder, publisher, feed, sources, language, Wikidata item, followers, hosts, name fixes, advertisers. Episodes are the notes in the show's folder.
+- **Keeps** facts about the show only: folder, publisher, feed, sources, language, its own [ASR profile](#speech-models-asr-profiles) if any, Wikidata item, followers, hosts, name fixes, advertisers. Episodes are the notes in the show's folder.
 - **Corrections** go through Hermes: "hosts of X are A, B", "follow X", "X is in <language>", "link X = <channel link>".
 - **Logged** in `shows-changes.log` and summarised in the weekly digest; `Shows.md` in the podcasts folder is a generated, read-only overview.
 
@@ -333,7 +333,7 @@ One installation can serve the admin (who owns the notes folder, the model serve
 
 | role | model on the 24 GB reference setup | setting |
 | --- | --- | --- |
-| speech recognition | `Qwen3-ASR-1.7B-8bit` | `OMLX_ASR_MODEL` |
+| speech recognition | `Qwen3-ASR-1.7B-8bit` by default; per language or show, an [ASR profile](#speech-models-asr-profiles) | `references/current/asr-profiles-v1.json`, `podshows.py asr` |
 | part notes, themes, summary, tags, validation | `gemma-4-26B-A4B-it-qat-4bit`: Google's quantisation-aware-trained 4-bit Gemma 4, a 26B mixture of experts with about 4B active parameters | `PODNOTE_MODEL` |
 
 **Why these two, on 24 GB** (only one model is loaded at a time; the text model peaks near 19 GB):
@@ -342,6 +342,33 @@ One installation can serve the admin (who owns the notes folder, the model serve
 - **Mixture of experts over a dense 9B** — about five times faster, and more reliable at attributing arguments; a 12B Gemma also worked.
 - **Sampling** — Gemma's own defaults (temperature 1.0, top_p 0.95, top_k 64); no presence or frequency penalty, which mangled repeated words; thinking off, which took about five times as long for no clear gain. The comment in `podnote.ask()` records each alternative.
 - **The 1.7B speech model** — leaves the memory to the text model, spells names well when told them, and takes the episode's language.
+
+### Speech models (ASR profiles)
+
+Which speech model transcribes an episode is chosen per spoken language, and a show can override it,
+for all its languages or only one. `references/current/asr-profiles-v1.json` holds:
+
+- **models** — what each model can do: its languages, whether it is told the language by name (`English`) or by code (`en`), whether it takes a names hint, whether it gives word times.
+- **profiles** — a model and how it is asked. `qwen` (the default) is Qwen3-ASR with the names hint, as before profiles; `cohere` is Cohere Transcribe 2 (`cohere-transcribe-2.0-8bit`), which takes no hint and needs the language as a code.
+- **defaults** — the profile for every language (`global`), and per language (`languages`).
+
+**Who decides, in order:** the show's setting for the episode's language, the show's setting for every
+language, the default for that language, the default. The registry holds a show's settings (`asr`
+in `shows.json`); set them with `podshows.py asr <show> = <profile> [for <language>]`, clear them with
+`= default`, and see the choice without transcribing with `podshows.py asr <show>`.
+
+**What never happens:**
+
+- **No silent swap** — a profile whose model cannot take the episode's language stops the episode with a message saying what to change; it is never sent to another model instead.
+- **No mixed transcript** — a transcription that has begun (its window plan or an accepted window exists) finishes with the profile it began with, recorded in the job's `asr/asr-profile-v1.json`; a changed setting applies to the next episode, or to this one with `--retranscribe`. A transcription begun before 6.6 finishes as it was asked then (`qwen`).
+- **No setting that refuses the show's own language** — `podshows.py asr <show> = <profile>` is not saved when the show's language would then be refused.
+- **No hint a model ignores** — a model that takes no hint is sent none, and each window's record says so (`asr_hint`: `not sent: <why>`). `sent` means the request carried the names and its answer passed the echo and loop checks; it does not prove the model used them.
+
+`OMLX_ASR_MODEL` is only the fallback for a request that names no model; the pipeline always names the profile's.
+
+Before switching a show, run one episode of it with both profiles and compare: on a test of six English
+shows, Cohere was 2–3.5 times as fast, and its error rate was about the same on average but better
+on some shows and worse on others.
 
 ## How it works
 
@@ -417,7 +444,7 @@ Every episode is processed in one stated language, recorded as `language` on the
 
 | stage | what the language does |
 | --- | --- |
-| speech recognition | named on every window: told the wrong language, Qwen3-ASR translates rather than transcribes |
+| speech recognition | named on every window, in the form the profile's model takes: told the wrong language, Qwen3-ASR translates rather than transcribes |
 | part notes, themes, summary | named in every prompt, in a system message, and again after the transcript; the note is written in it, quotes keep the words spoken |
 | answers that slip | asked for again, up to twice; one cached from an earlier run is redone |
 | output limits | raised 1.7× for other languages, whose words take more tokens |
@@ -444,7 +471,7 @@ Every episode is processed in one stated language, recorded as `language` on the
 
 **Coverage:**
 
-- **Named to the speech model** — the languages in `languages.ASR_LANGUAGES`, which are the ones Qwen3-ASR lists; with another speech model, check which languages it accepts.
+- **Named to the speech model** — with Qwen3-ASR, the languages in `languages.ASR_LANGUAGES` (the ones it lists); any other ASR profile declares its own languages, and an episode in another is refused, not guessed.
 - **Also handled** — Norwegian, Ukrainian, Belarusian and Hebrew, transcribed without naming the language.
 - **Self-introductions** ("I'm …") — English only.
 - **Sponsor phrases** — English and nine other languages.
@@ -769,6 +796,7 @@ scripts/model_arbiter.py        exclusive model load; the text session unloads o
 scripts/omlx_client.py          model server configuration, auth and ASR health check
 scripts/omlx_text.py            model status and load/unload
 scripts/omlx_request.py         one ASR window -> /v1/audio/transcriptions (run as a subprocess)
+scripts/asr_profiles.py         which speech model an episode gets (per language and show), and how it is asked
 scripts/contracts.py            JSON schema validation for the ordered transcript
 scripts/settings.py             loads .env into the environment
 scripts/setup_vad.py            builds the speech-detection runtime and its readiness record

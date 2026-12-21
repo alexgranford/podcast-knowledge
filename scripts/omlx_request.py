@@ -24,7 +24,9 @@ def main() -> int:
     parser.add_argument("--base-url")
     parser.add_argument("--model")
     parser.add_argument("--prompt", help="context for the ASR model (names, topic); Qwen3-ASR biases spellings with it")
-    parser.add_argument("--language", help="the spoken language by its English name; told the wrong one, Qwen3-ASR translates")
+    parser.add_argument("--language", help="the spoken language, in the form the model takes (asr_profiles: "
+                                           "Qwen3-ASR its English name, Cohere its code); told the wrong one, Qwen3-ASR translates")
+    parser.add_argument("--word-timestamps", action="store_true", help="ask for word times (models that give them)")
     args = parser.parse_args()
     settings = omlx_client.config(args.base_url, args.model)
     audio = Path(args.audio)
@@ -36,7 +38,8 @@ def main() -> int:
                 files={"file": (audio.name, stream, "application/octet-stream")},
                 data={"model": settings["model"], "response_format": "verbose_json",
                       **({"prompt": args.prompt} if args.prompt else {}),
-                      **({"language": args.language} if args.language else {})},
+                      **({"language": args.language} if args.language else {}),
+                      **({"word_timestamps": "true"} if args.word_timestamps else {})},
                 timeout=(15, 21600),
             )
         try:

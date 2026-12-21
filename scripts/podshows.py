@@ -15,6 +15,10 @@
     podshows.py link-wikidata                      link every followed show whose Wikidata item names its channel
     podshows.py language <show> = <language>       the language the show is spoken in (unset: English, but an
                                                    episode that looks otherwise is held for the user's answer)
+    podshows.py asr <show>                         which speech model transcribes the show's episodes, and why
+    podshows.py asr <show> = <profile> [for <language>]   (admin) its ASR profile, for every language or one
+                                                   (profiles: references/current/asr-profiles-v1.json);
+                                                   "default" instead of a profile clears the setting
     podshows.py hosts <show> = A, B                the user's hosts for a show (locked: never changed automatically)
     podshows.py cohost <show> = C                  a locked recurring co-host
     podshows.py not-host <show> = C                C is never a host of this show
@@ -24,7 +28,8 @@
 
 shows.json (PODNOTE_STATE) holds facts about shows only, keyed by Apple show id (yt:<channel id> for a show
 only on YouTube): title, folder, country, publisher, feed, Wikidata item, followers, hosts, show-scoped
-name fixes, advertisers, its language once the user has confirmed it (`language`, an ISO 639-1 code), and its
+name fixes, advertisers, its language once the user has confirmed it (`language`, an ISO 639-1 code), its ASR
+profile when it has its own (`asr`: {"*" or a language code: profile}), and its
 `sources`: Apple and, when linked, a YouTube channel (and playlist), each with a priority.
 A followed show is watched on every source; an episode is made from the highest-priority source that
 has it, and a copy from another source is recognised as the same episode. Episodes are
@@ -803,7 +808,7 @@ def assignment(text: str) -> tuple[str, str]:
     return what.strip(), value.strip()
 
 
-ADMIN_ONLY = {"hosts", "cohost", "not-host", "refresh", "link", "unlink", "link-wikidata", "language", "priority",
+ADMIN_ONLY = {"hosts", "cohost", "not-host", "refresh", "link", "unlink", "link-wikidata", "language", "asr", "priority",
               "quiet", "themes", "digest"}      # the digest is the admin's weekly summary: reading it marks it read
 
 
@@ -910,6 +915,52 @@ def language_command(registry: dict, key: str, names: str, asker: Asker) -> str:
     return f"{registry[key]['folder']}: spoken in {languages.name(code)}; its episodes are transcribed and written in it."
 
 
+def asr_lines(show: dict) -> str:
+    """Which ASR profile the show's episodes get, for its own language and for every language it has a
+    setting for: the dry run of asr_profiles.resolve, nothing transcribed."""
+    import asr_profiles
+    import languages
+    codes = list(dict.fromkeys([show.get("language") or "en",
+                                *(c for c in asr_profiles.show_overrides(show) if c != asr_profiles.EVERY_LANGUAGE)]))
+    overrides = asr_profiles.show_overrides(show)
+    lines = [f"Other languages: {overrides[asr_profiles.EVERY_LANGUAGE]} (the show's setting, for the languages "
+             f"its model takes)" if asr_profiles.EVERY_LANGUAGE in overrides else
+             "Other languages: the defaults"]
+    for code in codes:
+        try:
+            lines.append(f"{languages.name(code)}: {asr_profiles.resolve(code, show).describe()}")
+        except asr_profiles.ProfileError as error:
+            lines.append(f"{languages.name(code)}: refused: {error}")
+    return f"{show['folder']}:\n" + "\n".join(lines[1:] + lines[:1])
+
+
+def show_asr(text: str, asker: Asker) -> str:
+    registry = load()
+    return asr_lines(registry[find(registry, assignment(text)[0].rstrip("= ").strip())])
+
+
+def asr_command(registry: dict, key: str, value: str, asker: Asker) -> str:
+    """asr <show> = <profile> [for <language>]; "default" clears it."""
+    import asr_profiles
+    import languages
+    found = re.split(r"\s+for\s+", value.strip(), maxsplit=1)
+    profile, scope = found[0].strip(), (found[1].strip() if len(found) == 2 else "")
+    if not profile:
+        raise SystemExit("give the profile after '=', e.g. asr <show> = cohere for English (or = default)")
+    code = asr_profiles.EVERY_LANGUAGE
+    if scope:
+        code = languages.code(scope) or ""
+        if not code:
+            raise SystemExit(f"not a language I know: {scope}")
+    try:
+        asr_profiles.set_override(registry[key], None if profile.lower() == "default" else profile.lower(), code)
+    except asr_profiles.ProfileError as error:
+        raise SystemExit(str(error)) from error
+    where = "every language" if code == asr_profiles.EVERY_LANGUAGE else languages.name(code)
+    log_change(registry[key], f"ASR profile for {where}: {profile.lower()}")
+    return asr_lines(registry[key])
+
+
 def priority_command(registry: dict, key: str, names: str, asker: Asker) -> str:
     wanted = [{"yt": "youtube"}.get(w, w) for w in re.findall(r"[a-z]+", names.lower()) if w in ("apple", "youtube", "yt")]
     if not wanted:
@@ -948,7 +999,7 @@ def hosts_command(role: str):
 
 PER_SHOW = {"follow": lambda r, k, n, a: follow_command(r, k, n, a, True),
             "unfollow": lambda r, k, n, a: follow_command(r, k, n, a, False),
-            "language": language_command, "priority": priority_command, "link": link_command, "unlink": unlink_command,
+            "language": language_command, "asr": asr_command, "priority": priority_command, "link": link_command, "unlink": unlink_command,
             "hosts": hosts_command("regular"), "cohost": hosts_command("co-host"), "not-host": hosts_command("excluded")}
 
 
@@ -1018,7 +1069,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["list", "monitor", "unmonitor", "follow", "unfollow", "mine", "followers", "hosts",
                                             "cohost", "not-host", "refresh", "render", "digest", "link", "unlink",
-                                            "link-wikidata", "language", "priority", "quiet", "themes"])
+                                            "link-wikidata", "language", "asr", "priority", "quiet", "themes"])
     parser.add_argument("rest", nargs="*")
     args = parser.parse_args()
     text = " ".join(args.rest)
@@ -1032,6 +1083,9 @@ def main() -> int:
         print("Not available.")
         return 1
     admin = users.admin()[1].get("name", "the admin")
+    if command == "asr" and not assignment(text)[1]:          # no "= <profile>": show, change nothing (anyone)
+        print(show_asr(text, asker))
+        return 0
     if command in ADMIN_ONLY and not asker.admin:
         print(f"Only {admin} can change that; you can follow, unfollow and list shows.")
         return 1

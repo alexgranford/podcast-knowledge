@@ -2,6 +2,19 @@
 
 Each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [6.6.0] - 2026-12-21
+
+### Added
+
+- **ASR profiles: the speech model is chosen per language, and per show.** `references/current/asr-profiles-v1.json` declares the speech models (their languages, how each is told the language, whether it takes a names hint, whether it gives word times) and the profiles that use them. The default, `qwen`, transcribes exactly as before. `cohere` uses Cohere Transcribe 2, which takes no hint and is told the language as a code. A show's setting wins over the language's default, and its setting for one language over its setting for all of them: `podshows.py asr <show> = <profile> [for <language>]`, or `= default` to clear it. `podshows.py asr <show>` shows the choice and why, without transcribing anything.
+- **A profile that cannot take the episode's language stops it with a message.** It is never sent to another model instead.
+- **A transcription finishes with the profile it began with** (`asr/asr-profile-v1.json`, written when it starts). A changed setting applies to the next episode, or to this one with `--retranscribe`; a non-default profile is part of every window's identity. Transcriptions begun before 6.6 finish as they were asked then.
+
+### Changed
+
+- **The names hint's record says what happened.** A window's `asr_hint` is `sent` (was `used`), `none` when no name was reliable, `not sent: <why>` when the model takes no hint, or `dropped: <why>`. `sent` means the request carried the names and the answer passed the echo and loop checks, not that the model used them.
+- `omlx_request.py` takes `--word-timestamps` (sent only when a profile asks for word times).
+
 ## [6.5.2] - 2026-12-19
 
 ### Fixed

@@ -101,7 +101,8 @@ def default_vad_runner(audio: Path, model: Path, policy: Path, output: Path,
 
 
 def default_request_runner(window_audio: Path, raw_output: Path, model: str,
-                           base_url: str | None, prompt: str | None = None, language: str | None = None) -> dict[str, Any]:
+                           base_url: str | None, prompt: str | None = None, language: str | None = None,
+                           word_timestamps: bool = False) -> dict[str, Any]:
     error_output = raw_output.with_suffix(".error.json")
     script = ROOT / "scripts" / "omlx_request.py"
     command = [
@@ -114,6 +115,8 @@ def default_request_runner(window_audio: Path, raw_output: Path, model: str,
         command.extend(["--prompt", prompt])
     if language:
         command.extend(["--language", language])
+    if word_timestamps:
+        command.append("--word-timestamps")
     result = subprocess.run(command, capture_output=True, text=True, timeout=22000, check=False)
     if result.returncode or not raw_output.is_file():
         detail: Any = None
@@ -243,7 +246,8 @@ class TranscriptionRunner:
                  asr_model: str = DEFAULT_ASR_MODEL, omlx_base_url: str | None = None,
                  model_arbiter_root: str | Path = DEFAULT_MODEL_ARBITER_STATE,
                  vad_runner: VADRunner | None = None, request_runner: RequestRunner | None = None,
-                 asr_prompt: str | list[str] = "", language: str = "", language_name: str = ""):
+                 asr_prompt: str | list[str] = "", language: str = "", language_name: str = "",
+                 hint_note: str = "", word_timestamps: bool = False, asr_options: dict[str, Any] | None = None):
         self.store = store
         self.job_id = job_id
         self.audio_path = Path(audio_path)
@@ -268,6 +272,13 @@ class TranscriptionRunner:
         # told nothing it guesses, told the wrong one it translates
         self.language = language
         self.asr_language = {"language": language_name} if language_name else {}
+        # why no context is sent, when the ASR profile sends none ("cohere-… takes no hint"): recorded per
+        # window instead of "none", which means no reliable name was found
+        self.hint_note = hint_note
+        self.asr_extra = {"word_timestamps": True} if word_timestamps else {}
+        # how the model is asked (asr_profiles.Resolved.fingerprint), part of the plan's and every window's
+        # identity; None for the profile every job had before profiles, so those jobs resume unchanged
+        self.asr_options = asr_options
 
     def _registered(self, artifact_id: str) -> dict[str, Any] | None:
         full_id = f"{self.job_id}:{artifact_id}"
@@ -414,6 +425,7 @@ class TranscriptionRunner:
             "policy_sha256": file_sha256(self.window_policy_path),
             "vad_artifact_sha256": file_sha256(vad_path),
             "asr_model": self.asr_model,
+            **({"asr_options": self.asr_options} if self.asr_options is not None else {}),
             "windows": windows,
         }
         if self._registered("window-plan-v1"):
@@ -435,6 +447,7 @@ class TranscriptionRunner:
                 "source_sha256": source_sha256,
                 "policy_sha256": plan_body["policy_sha256"],
                 "asr_model": self.asr_model,
+                **({"asr_options": self.asr_options} if self.asr_options is not None else {}),
                 "window": window,
             }
             packets.append({
@@ -511,19 +524,24 @@ class TranscriptionRunner:
         then without one: an answer that fails loop_failure() or hint_failure() is asked for again with the
         next. A loop is the same on the same audio, so a window that loops even without a context is cut in
         two at a pause and each half asked for alone (see _in_pieces). Returns (raw response, status):
-        "used", "used (shorter hint)" (an earlier version's second context; kept so old records read),
-        "dropped: <why>", or "none" when there was no context; "; looped: cut into N pieces" is added when
-        the window had to be cut."""
+        "sent" (the first context or a later one), "used"/"used (shorter hint)" (earlier versions' words;
+        kept so old records read),
+        "dropped: <why>", "none" when there was no context, or "not sent: <why>" when the ASR profile sends
+        none; "; looped: cut into N pieces" is added when
+        the window had to be cut. "used" in older records meant the same as "sent": the request carried the
+        context and its answer passed the checks, which does not prove the model acted on it."""
         problems = []
         for index, prompt in enumerate(self.asr_prompts):
-            raw = self.request_runner(window_audio, raw_path, self.asr_model, base_url, prompt=prompt, **self.asr_language)
+            raw = self.request_runner(window_audio, raw_path, self.asr_model, base_url, prompt=prompt,
+                                      **self.asr_language, **self.asr_extra)
             problem = loop_failure(raw) or hint_failure(raw, window, prompt)
             if not problem:
-                return raw, "used" if index == 0 else "used (shorter hint)"
+                return raw, "sent"
             problems.append(problem)
             raw_path.unlink(missing_ok=True)
-        status = f"dropped: {'; '.join(problems)}" if problems else "none"
-        raw = self.request_runner(window_audio, raw_path, self.asr_model, base_url, **self.asr_language)
+        status = (f"dropped: {'; '.join(problems)}" if problems else
+                  f"not sent: {self.hint_note}" if self.hint_note else "none")
+        raw = self.request_runner(window_audio, raw_path, self.asr_model, base_url, **self.asr_language, **self.asr_extra)
         if not loop_failure(raw):
             return raw, status
         raw_path.unlink(missing_ok=True)                  # the looped answer must not be taken up again after a crash
@@ -543,7 +561,7 @@ class TranscriptionRunner:
             part_raw = part.with_suffix(".json")
             try:
                 cut_audio(window_audio, start, end, part)
-                raw = self.request_runner(part, part_raw, self.asr_model, base_url, **self.asr_language)
+                raw = self.request_runner(part, part_raw, self.asr_model, base_url, **self.asr_language, **self.asr_extra)
             finally:
                 part.unlink(missing_ok=True)
                 part_raw.unlink(missing_ok=True)

@@ -14,8 +14,10 @@ sys.path.insert(0, str(SCRIPTS))
 
 from audio_acquisition import probe_audio, sha256_file
 from podcast_transcription import (
+    DEFAULT_ASR_MODEL,
     DEFAULT_VAD_MODEL,
     DEFAULT_WINDOW_POLICY,
+    TranscriptionError,
     TranscriptionRunner,
     WindowRequestError,
     atomic_json,
@@ -217,7 +219,7 @@ class NameHintTests(TranscriptionFixture):
         result = self.hinted_runner(self.SPEECH).run_all()
         self.assertEqual(result["status"], "transcript_assembled")
         self.assertEqual([self.HINT], self.prompts)
-        self.assertEqual("used", self.accepted()["asr_hint"])
+        self.assertEqual("sent", self.accepted()["asr_hint"])
 
     def test_names_read_out_first_are_asked_for_again_without_them_once(self) -> None:
         result = self.hinted_runner(self.HINT + " " + self.SPEECH, language_name="English").run_all()
@@ -252,7 +254,7 @@ class NameHintTests(TranscriptionFixture):
                                      asr_prompt=[self.HINT, "Rowan Mae Ellis"])
         self.assertEqual("transcript_assembled", runner.run_all()["status"])
         self.assertEqual([self.HINT, "Rowan Mae Ellis"], self.prompts)
-        self.assertEqual("used (shorter hint)", self.accepted()["asr_hint"])   # a status old records hold
+        self.assertEqual("sent", self.accepted()["asr_hint"])   # the second context, sent and kept
 
 
 class LanguageTests(TranscriptionFixture):
@@ -358,6 +360,54 @@ class LoopTests(TranscriptionFixture):
         self.runner_with(lambda prompt, duration: "A complete fixture transcript.").run_all()
         self.assertEqual(1, len(self.calls))
         self.assertEqual("none", self.accepted()["asr_hint"])
+
+
+class ProfileTests(TranscriptionFixture):
+    """A runner asked the way a non-default ASR profile asks: the language as the model takes it, no hint
+    when the model takes none (said so in each window's record), word times when asked for."""
+
+    def runner(self, **options) -> TranscriptionRunner:
+        self.calls = []
+
+        def asr(window_audio, raw_output, model, base_url, prompt=None, language=None, word_timestamps=False):
+            self.calls.append((model, prompt, language, word_timestamps))
+            duration = probe_audio(window_audio)["duration_seconds"]
+            body = {"language": "en", "text": "A complete fixture transcript.",
+                    "segments": [{"start": 0.0, "end": duration, "text": "A complete fixture transcript."}]}
+            atomic_json(raw_output, body)
+            return body
+
+        return TranscriptionRunner(self.store, self.job_id, self.audio, self.root / "job",
+                                   vad_model_path=DEFAULT_VAD_MODEL, window_policy_path=DEFAULT_WINDOW_POLICY,
+                                   vad_runner=self.fake_vad, request_runner=asr, **options)
+
+    def accepted(self) -> dict:
+        path = next((self.root / "job" / "asr" / "accepted").glob("*.json"))
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def plan(self) -> dict:
+        return json.loads((self.root / "job" / "asr" / "window-plan-v1.json").read_text(encoding="utf-8"))
+
+    def test_a_model_that_takes_no_hint_gets_none_and_the_record_says_why(self) -> None:
+        options = {"profile": "cohere", "model": "cohere-transcribe-2.0-8bit", "wire_language": "en",
+                   "hint": "none", "word_timestamps": True}
+        self.runner(asr_model="cohere-transcribe-2.0-8bit", asr_prompt=[], language="en", language_name="en",
+                    hint_note="cohere-transcribe-2.0-8bit takes no hint", word_timestamps=True,
+                    asr_options=options).run_all()
+        self.assertEqual([("cohere-transcribe-2.0-8bit", None, "en", True)], self.calls)
+        self.assertEqual("not sent: cohere-transcribe-2.0-8bit takes no hint", self.accepted()["asr_hint"])
+        self.assertEqual(options, self.plan()["asr_options"])
+
+    def test_the_default_profile_keeps_the_plan_a_job_had_before_profiles(self) -> None:
+        self.runner(language="en", language_name="English").run_all()
+        self.assertNotIn("asr_options", self.plan())
+        self.assertEqual([(DEFAULT_ASR_MODEL, None, "English", False)], self.calls)
+
+    def test_resuming_under_other_options_is_refused(self) -> None:
+        self.runner(language="en", language_name="English").prepare()
+        with self.assertRaises(TranscriptionError):
+            self.runner(asr_model="cohere-transcribe-2.0-8bit", language="en", language_name="en",
+                        asr_options={"profile": "cohere"}).prepare()
 
 
 class PureTests(unittest.TestCase):
