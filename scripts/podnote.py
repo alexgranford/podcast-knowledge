@@ -252,6 +252,8 @@ def front_half(url: str, retranscribe: bool = False, twin_check: bool = False, l
     if not transcript.is_file() and asr_blocked(state_marker.read_text(encoding="utf-8").strip()
                                                 if state_marker.is_file() else job_id):
         retranscribe = True                        # a blocked transcription record is not retried: start afresh
+    if retranscribe:                               # a refused setting stops it before the transcript is set aside
+        refused_setting(metadata, spoken)
     if retranscribe and (transcript.is_file() or (root / "asr").exists()):
         stamp = time.strftime("%Y%m%d-%H%M%S")
         backup = root / f"previous-{stamp}"
@@ -264,6 +266,7 @@ def front_half(url: str, retranscribe: bool = False, twin_check: bool = False, l
     elif transcript.is_file():
         log("transcript already on disk; skipping download and ASR")
         return root
+    profile = asr_profile(root, metadata, spoken)
     state_job = state_marker.read_text(encoding="utf-8").strip() if state_marker.is_file() else job_id
     global ASR_RECORD
     ASR_RECORD = (state_job, root)
@@ -290,9 +293,13 @@ def front_half(url: str, retranscribe: bool = False, twin_check: bool = False, l
             store.record_decision(state_job, operation="audio_acquired", expected_revision=store.get_job(state_job)["revision"],
                                   artifacts=[artifact_descriptor(state_job, "source-audio-v1", "source-audio", audio)])
             store.transition_job(state_job, "transcribing", expected_revision=store.get_job(state_job)["revision"], reason="podnote")
+        freeze_profile(root, profile)
         TranscriptionRunner(store, state_job, audio, root, model_arbiter_root=CACHE / "model-arbiter",
-                            asr_prompt=[asr_names(metadata)], language=spoken,
-                            language_name=languages.name(spoken) if spoken in languages.ASR_LANGUAGES else "").run_all()
+                            asr_model=profile.model,
+                            asr_prompt=[asr_names(metadata)] if profile.hint == "names" else [],
+                            hint_note=profile.hint_reason, language=spoken, language_name=profile.wire_language,
+                            word_timestamps=profile.word_timestamps,
+                            asr_options=None if profile.legacy() else profile.fingerprint()).run_all()
         artifacts = store.list_artifacts(state_job, "ordered-transcript") or store.list_artifacts(state_job, "validated-transcript")
         produced = Path(artifacts[-1]["path"])
     finally:
@@ -302,6 +309,59 @@ def front_half(url: str, retranscribe: bool = False, twin_check: bool = False, l
     if freed := drop_audio(root):
         log(f"transcript complete; audio deleted ({freed / 1e6:.0f} MB)")
     return root
+
+
+def asr_profile(root: Path, metadata: dict, spoken: str):
+    """The speech model and how it is asked for this episode (asr_profiles.resolve: the show's setting for
+    its language, the show's, the language's default, the default). A transcription that has begun (its
+    window plan or an accepted window exists) goes on as it began, whatever the settings are now: with the
+    profile frozen in asr/asr-profile-v1.json, or, begun before 6.6, as every episode was asked then. A
+    changed setting applies to the next episode, or to this one with --retranscribe; two models' windows
+    never meet in one transcript. Not begun: today's setting, or a Stop when it cannot take the language
+    (before anything is downloaded). freeze_profile() writes the record once the audio is here."""
+    import asr_profiles
+    asr = root / "asr"
+    begun = (asr / "window-plan-v1.json").is_file() or any((asr / "accepted").glob("*.json"))
+    try:
+        current, problem = asr_profiles.resolve(spoken, podshows.show_for(show_key(metadata)[0])), ""
+    except asr_profiles.ProfileError as error:
+        current, problem = None, str(error)
+    if not begun:
+        if current is None:
+            raise Stop(f"ASR profile: {problem}")
+        log(f"ASR: {current.describe()}")
+        return current
+    frozen_path = asr / "asr-profile-v1.json"
+    try:
+        kept = (asr_profiles.Resolved.from_record(json.loads(frozen_path.read_text(encoding="utf-8")))
+                if frozen_path.is_file() else asr_profiles.legacy(spoken))
+    except (ValueError, OSError) as error:          # ProfileError is a ValueError
+        raise Stop(f"ASR profile: {frozen_path.name} cannot be read ({error}): add --retranscribe to start "
+                   f"this episode's transcription again") from error
+    if kept.language != spoken:                    # the model was told another language for the windows so far
+        raise Stop(f"this episode's transcription began in {languages.name(kept.language)}, not "
+                   f"{languages.name(spoken)}: add --retranscribe to transcribe it again in {languages.name(spoken)}")
+    if current is None or current.fingerprint() != kept.fingerprint():
+        now = current.profile if current else f"refused ({problem})"
+        log(f"ASR: this transcription goes on with {kept.profile}, as it began; the current setting, {now}, "
+            f"applies to the next episode, or to this one with --retranscribe")
+    else:
+        log(f"ASR: {kept.describe()}")
+    return kept
+
+
+def refused_setting(metadata: dict, spoken: str) -> None:
+    """Stop when today's ASR setting cannot transcribe the episode (a fresh transcription would take it)."""
+    import asr_profiles
+    try:
+        asr_profiles.resolve(spoken, podshows.show_for(show_key(metadata)[0]))
+    except asr_profiles.ProfileError as error:
+        raise Stop(f"ASR profile: {error}") from error
+
+
+def freeze_profile(root: Path, profile) -> None:
+    """Record the profile a transcription runs with, as it starts (see asr_profile)."""
+    atomic_write(root / "asr" / "asr-profile-v1.json", json.dumps(profile.record(), ensure_ascii=False, indent=2))
 
 
 # ---------------------------------------------------------------- back half (new, deliberately small)

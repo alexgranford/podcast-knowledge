@@ -38,6 +38,7 @@ A set-up that has been run end to end. Each part does one job, and the scripts w
 | <img src="docs/images/logos/obsidian.svg" width="28"> | **[Obsidian](https://obsidian.md)** | where the notes live: a vault you can search, link and sync to every device | library |
 | <img src="docs/images/logos/apple.svg" width="28"> | **[oMLX](https://github.com/jundot/omlx)** on Apple Silicon | runs both models locally, one at a time | model server |
 | <img src="docs/images/logos/qwen.svg" width="28"> | **Qwen3-ASR 1.7B** | speech recognition, told each episode's language and the speakers' names | recommended model |
+| 🎙️ | **Cohere Transcribe 2** | faster speech recognition for 14 languages, chosen per language or show ([ASR profiles](docs/MANUAL.md#speech-models-asr-profiles)) | optional model |
 | <img src="docs/images/logos/google.svg" width="28"> | **Gemma 4 26B A4B** | writes and checks the notes; a mixture of experts that fits a 24 GB Mac | recommended model |
 
 Tested on a 24 GB Apple Silicon Mac. Other hardware and models can work; see [Models](docs/MANUAL.md#models).
