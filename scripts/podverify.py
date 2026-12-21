@@ -2,16 +2,20 @@
 """podverify — one external validation pass over a finished podnote note.
 
     podverify.py <note.md>          verify one note in place; prints "Verified: <n> changes, <c> claims"
+    podverify.py --names <note.md>  check only the people's names of a note already verified
 
 Checks everything checkable against outside sources, never against the model's own knowledge:
-- names of people and organisations (Participants, Summary, Key themes): respelled only;
+- every person named in the summary, the themes or a quote's credit: spelled as a source that knows them
+  spells them, or listed in the note as not confirmed (people_check);
+- names of organisations and the like (Summary, Key themes): respelled only;
 - every work under References: what it is (Wikidata "instance of"), its proper title and author,
   and for books a link to the Open Library work page (its editions carry the shop links);
 - every quote: against the transcript (replaced by the words as said when close, removed otherwise);
 - up to six checkable claims (statistics, dated events, who-did-what), with evidence and links from
   Wikipedia full-text search, OpenAlex (research papers and reports) and Brave Search.
 
-Sources decide, the model only reads. One model session per note: an inventory call (work types,
+Sources decide, the model only reads. One model session per note: the people first
+(people_check), then an inventory call (work types,
 clean titles, the claims worth checking), a names-and-works verdict call and a claims verdict call,
 each shown only the evidence gathered. Python guards every edit: a name only to a spelling variant,
 a title only to a variant of the same title, a work removed only when Wikidata or Wikipedia says the
@@ -46,6 +50,7 @@ import podnote  # noqa: E402
 import sources  # noqa: E402
 import languages  # noqa: E402
 import notes  # noqa: E402  (reading notes)
+import people_check  # noqa: E402  (the spelling of people's names)
 import results  # noqa: E402  (the lines the queue reads)
 from web import AGENT, CONTACT, THROTTLED, http_json  # noqa: E402,F401  (the polite client)
 
@@ -63,7 +68,7 @@ def wiki_url(title: str) -> str:
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 OPEN_LIBRARY = "https://openlibrary.org/search.json"
 OPENALEX = "https://api.openalex.org/works"
-MAX_NAMES, MAX_CLAIMS = 30, 6
+MAX_CLAIMS = 6
 NOT_NAMES = {"the", "a", "an", "in", "on", "at", "of", "and", "but", "or", "if", "while", "as", "this", "that",
              "these", "those", "it", "its", "he", "she", "they", "we", "his", "her", "their", "our", "for", "with",
              "from", "by", "to", "after", "before", "during", "since", "when", "where", "what", "why", "how",
@@ -580,13 +585,13 @@ def split_note(text: str) -> tuple[str, str]:
 
 
 def section(body: str, title: str) -> str:
-    match = re.search(rf"(?ms)^## {re.escape(title)}\n(.*?)(?=^## |^\[\^|\Z)", body)
+    match = re.search(rf"(?ms)^## {re.escape(title)}\n(.*?)(?=^## |^> \[!info\]- |^\[\^|\Z)", body)
     return match.group(1) if match else ""
 
 
 def summary_text(body: str) -> str:
     """The summary callout (or an old-style ## Summary section) as plain text."""
-    callout = re.search(r"(?ms)^> \[!abstract\] Summary\n((?:>.*\n?)*)", body)
+    callout = re.search(r"(?m)^> \[!abstract\] Summary\n((?:>.*\n?)*)", body)      # not (?s): the callout ends where its lines do
     if callout:
         return "\n".join(line[1:].lstrip() for line in callout.group(1).splitlines())
     return section(body, "Summary")
@@ -594,17 +599,18 @@ def summary_text(body: str) -> str:
 
 def candidate_names(body: str) -> list[str]:
     text = summary_text(body) + "\n" + section(body, "Key themes")
+    text = re.sub(r"(\w{3,}[.!?])(?=\s)", r"\1 |", text)      # a name does not run on into the next sentence
     counts: dict[str, int] = {}
-    for match in re.finditer(r"\b[A-Z][\w'’.-]+(?:\s+(?:[A-Z][\w'’.-]+|bin|al|de|van|von|der|ben|ibn)){1,3}\b", text):
+    for match in re.finditer(rf"\b[{people_check.CAPITAL}][\w'’.-]+(?:\s+(?:[{people_check.CAPITAL}][\w'’.-]+|bin|al|de|van|von|der|ben|ibn)){{1,3}}\b", text):
         words = match.group(0).split()
         while words and words[0].lower() in NOT_NAMES:
             words = words[1:]
         while words and words[-1].lower() in NOT_NAMES:
             words = words[:-1]
         if len(words) >= 2:
-            name = " ".join(words).rstrip(".'’s")
+            name = people_check.without_possessive(" ".join(words))   # never the name's own last s: "Sachs"
             counts[name] = counts.get(name, 0) + 1
-    return sorted(counts, key=lambda n: -counts[n])[:MAX_NAMES]
+    return sorted(counts, key=lambda n: -counts[n])
 
 
 def reference_entries(body: str) -> tuple[list[str], list[str], list[str]]:
@@ -871,6 +877,9 @@ def parse_answer(text: str) -> dict:
 
 # ---------------------------------------------------------------- the pass
 
+ATTEMPT = "verify-attempt.json"          # what the model saw and decided, while (or when) the note could not be written
+
+
 def verify(path: Path, model=None) -> tuple[int, int]:
     """Verify one note in place. Returns (changes, claims checked)."""
     text = path.read_text(encoding="utf-8")
@@ -878,24 +887,25 @@ def verify(path: Path, model=None) -> tuple[int, int]:
     if already_verified(text, front):
         return -1, 0                                      # already verified; regenerate the note to redo it
     transcript, description = job_files(text)
-    works_raw, ideas_raw, quotes_raw = reference_entries(body)
     changes: list[str] = []
-    model = model or Model()
-    spoken = re.search(r"(?m)^language: ['\"]?(\w+)", text)
-    spoken = spoken.group(1) if spoken else languages.DEFAULT
-    WIKI_LANGUAGES[:] = list(dict.fromkeys([spoken, "en"]))   # the note's language first, then English
-    model.language = languages.name(spoken)
+    model = in_language(model or Model(), text)
     with model:
+        # The people first: everything after is read from the corrected note, against the corrected transcript.
+        found = people_pass(text, body, transcript, description, model)
+        front, body = respell_note(front, body, found, changes)
+        spelled = {**still_true(earlier_fixes(job_dir(text)), body), **found["fixes"]}
+        transcript = people_check.respell(transcript, spelled)
+        works_raw, ideas_raw, quotes_raw = reference_entries(body)
         # A. inventory: work types, clean titles, claims worth checking
         listing = "\n".join(f"W{i}: {entry}" for i, entry in enumerate(works_raw, 1)) or "none"
-        inventory = model.ask(INVENTORY_PROMPT.format(
+        inventory = people_check.tidy(model.ask(INVENTORY_PROMPT.format(
             max_claims=MAX_CLAIMS, text=(summary_text(body) + "\n\n" + section(body, "Key themes"))[:12000],
-            works=listing))
+            works=listing)))
         kinds = {w.get("id"): w for w in inventory.get("works", []) or [] if isinstance(w, dict)}
 
         # B. evidence
         names = {f"N{i}": (name, wikipedia(name, 2) + [f"description: {d}" for d in description_evidence(name, description)])
-                 for i, name in enumerate(candidate_names(body), 1)}
+                 for i, name in enumerate(found["others"], 1)}
         works = {}
         show_name, people = front_people(front)
         publisher = str(notes.read_front(text).get("publisher") or "")
@@ -943,11 +953,7 @@ def verify(path: Path, model=None) -> tuple[int, int]:
         # C. names and works verdicts
         verdict = {}
         if names or works:
-            verdict = model.ask(NAMES_WORKS_PROMPT.format(
-                description=description or "none",
-                names="\n".join(f"{k}: {n}\n  evidence: {' | '.join(ev) or 'none'}" for k, (n, ev) in names.items()) or "none",
-                works="\n".join(f"{k}: {w['title']} ({w['author'] or 'no author given'}) [{w['kind'] or 'type unknown'}]\n"
-                                f"  evidence: {' | '.join(w['evidence']) or 'none'}" for k, w in works.items()) or "none"))
+            verdict = names_works_verdict(model, names, works, description)
         for item in verdict.get("names", []) or []:
             key, correct = item.get("id"), (item.get("correct") or "").strip()
             if key in names and item.get("action") == "correct" and correct and correct != names[key][0] \
@@ -1058,7 +1064,7 @@ def verify(path: Path, model=None) -> tuple[int, int]:
                 claim["own"].append(eid)
                 lines.append(f"  {eid}: {hit['title']} — {hit['snippet']}")
             claim_blocks.append(f"C{n}: {claim['claim']} (said by {claim.get('who') or 'a speaker'})\n" + ("\n".join(lines) or "  no evidence"))
-        checked = model.ask(CLAIMS_PROMPT.format(claims="\n\n".join(claim_blocks))) if claims else {}
+        checked = people_check.tidy(model.ask(CLAIMS_PROMPT.format(claims="\n\n".join(claim_blocks)))) if claims else {}
         results = {item.get("id"): item for item in checked.get("claims", []) or [] if isinstance(item, dict)}
         rows = []
         for claim in claims:
@@ -1077,13 +1083,14 @@ def verify(path: Path, model=None) -> tuple[int, int]:
             rows.append((verdict_name, claim, reason, cited))
 
     record = job_dir(text)
-    if record is not None:
-        try:
-            podnote.atomic_write(record / "verify-record.json", json.dumps({
+    details = {
+                "people": found["people"], "people_evidence": found["evidence"], "people_unanswered": found["unanswered"],
                 "inventory": inventory, "names_works": verdict, "claims": checked,
                 "works_evidence": {k: {x: w[x] for x in ("title", "author", "kind", "types", "hits", "book")} for k, w in works.items()},
-                "claims_evidence": evidence_ids, "unreadable_answers": getattr(model, "unreadable", [])},
-                ensure_ascii=False, indent=2, default=str))
+                "claims_evidence": evidence_ids, "unreadable_answers": getattr(model, "unreadable", [])}
+    if record is not None:                               # a pass that fails below must not undo the record of the last one
+        try:
+            podnote.atomic_write(record / ATTEMPT, json.dumps(details, ensure_ascii=False, indent=2, default=str))
         except OSError:
             pass
 
@@ -1113,13 +1120,17 @@ def verify(path: Path, model=None) -> tuple[int, int]:
     refs_md = render_references(grouped, new_quotes, unique_ideas)
     body = strip_generated(body)
     parts = [body.rstrip("\n")]
+    doubtful = people_check.unconfirmed(found["people"], body + refs_md)
+    if doubtful:
+        parts.append(doubtful)
     if claims_md:
         parts.append(claims_md)
     if refs_md:
         parts.append(refs_md)
     log = changes + (["Wikipedia did not answer; works were left as they were."]
                      if works and not any(w["hits"] for w in works.values()) else []) \
-        + (["The model's claims answer could not be read; claims were left unchecked."] if claims and not results else [])
+        + (["The model's claims answer could not be read; claims were left unchecked."] if claims and not results else []) \
+        + unanswered_line(found["unanswered"] + verdict.get("unanswered", []))
     if log:
         parts.append("> [!info]- Verification log\n" + "\n".join(f"> - {line}" for line in log))
     if footnotes:
@@ -1135,11 +1146,152 @@ def verify(path: Path, model=None) -> tuple[int, int]:
         if path.read_text(encoding="utf-8") != text:     # the note was re-made meanwhile: keep the newer one
             raise VerifyError("the note changed during verification; not written")
         podnote.atomic_write(path, front + body)
+    keep_names(found)
     if record is not None:
-        merge_record(record / "verify-record.json", verified_at=notes.utc_now(), changes=len(changes),
+        merge_record(record / "verify-record.json", **details, name_fixes=spelled, verified_at=notes.utc_now(), changes=len(changes),
                      claims_checked=len(rows), claims_disputed=disputed,
                      note_sha256=hashlib.sha256((front + body).encode()).hexdigest())
+        (record / ATTEMPT).unlink(missing_ok=True)
     return len(changes), len(rows)
+
+
+def in_language(model, text: str):
+    """The model set to the note's language, and Wikipedia asked in it first."""
+    spoken = re.search(r"(?m)^language: ['\"]?(\w+)", text)
+    spoken = spoken.group(1) if spoken else languages.DEFAULT
+    WIKI_LANGUAGES[:] = list(dict.fromkeys([spoken, "en"]))   # the note's language first, then English
+    model.language = languages.name(spoken)
+    return model
+
+
+def people_pass(text: str, body: str, transcript: str, description: str, model) -> dict:
+    """The people of the note checked (people_check); "fixes" is what to respell. What was confirmed is kept."""
+    front = notes.read_front(text)
+    quotes = reference_entries(body)[2]
+    hosts = [h for h in front.get("hosts") or [] if isinstance(h, str)]           # the registry's own spelling
+    named = list(dict.fromkeys(people_check.speakers(quotes, podnote.split_entry) + candidate_names(body)))
+    named = [n for n in named if n not in hosts and all(n not in h.split() for h in hosts)]   # "Rowan", host Rowan Ellis
+    show = str(front.get("show") or "")
+    known = people_check.load(podnote.STATE / "people.json").get(show, {})
+    found = people_check.check(named, transcript, f"{front.get('episode') or ''}\n{description}",
+                               known, model, wikipedia=wikipedia, wiki_url=wiki_url, web=web)
+    found["fixes"] = people_check.fixes(found["people"], f"{body}\n{transcript}", hosts)
+    found["show"] = show
+    return found
+
+
+def keep_names(found: dict) -> None:
+    """Remember what was confirmed: only once the note it was found for is written."""
+    people_check.remember(podnote.STATE / "people.json", found["show"],
+                          [p for p in found["people"] if p["status"] != "unconfirmed"], notes.utc_now(), podnote.atomic_write)
+
+
+def still_true(fixes_: dict[str, str], body: str) -> dict[str, str]:
+    """Of an earlier pass's corrections, those this note still carries; a note made again may know better."""
+    shown = people_check.PROTECTED.sub("", body)
+    return {wrong: right for wrong, right in fixes_.items()
+            if people_check.stands_in(right, shown) and not people_check.stands_in(wrong, shown)}
+
+
+def respell_note(front: str, body: str, found: dict, changes: list[str]) -> tuple[str, str]:
+    """The note with the people's names corrected: guests, and the body below the publisher's own title."""
+    front = re.sub(r"(?ms)^guests:.*?(?=^\S)", lambda m: people_check.respell(m.group(0), found["fixes"]), front)
+    title = re.match(r"\s*# .*\n", body)
+    head = title.group(0) if title else ""
+    fixed = head + people_check.respell(body[len(head):], found["fixes"])
+    changes.extend(f"{wrong} → {right} (name)" for wrong, right in found["fixes"].items()
+                   if " " in wrong or all(not whole.endswith(f" {wrong}") for whole in found["fixes"]))
+    return front, fixed
+
+
+def names_works_verdict(model, names: dict, works: dict, description: str) -> dict:
+    """The model's verdicts on the other names and the works, asked again for whatever it left out."""
+    verdict: dict[str, list] = {"names": [], "works": []}
+    for _ in range(2):
+        left = {kind: {k: v for k, v in items.items() if all(k != done.get("id") for done in verdict[kind])}
+                for kind, items in (("names", names), ("works", works))}
+        if not left["names"] and not left["works"]:
+            break
+        reply = people_check.tidy(model.ask(NAMES_WORKS_PROMPT.format(
+            description=description or "none",
+            names="\n".join(f"{k}: {n}\n  evidence: {' | '.join(ev) or 'none'}" for k, (n, ev) in left["names"].items()) or "none",
+            works="\n".join(f"{k}: {w['title']} ({w['author'] or 'no author given'}) [{w['kind'] or 'type unknown'}]\n"
+                            f"  evidence: {' | '.join(w['evidence']) or 'none'}" for k, w in left["works"].items()) or "none")))
+        for kind in verdict:
+            verdict[kind] += [item for item in reply[kind] if item.get("id") in left[kind]
+                              and item.get("action") in {"keep", "correct", "move", "remove"}]
+    judged = {item["id"] for item in verdict["names"]}
+    return {**verdict, "unanswered": [name for key, (name, _) in names.items() if key not in judged]}
+
+
+def unanswered_line(names: list[str]) -> list[str]:
+    return [f"These names could not be checked and are as heard: {', '.join(dict.fromkeys(names))}."] if names else []
+
+
+def earlier_fixes(record: Path | None) -> dict[str, str]:
+    """The name corrections earlier passes made, for readers of the transcript (the digest)."""
+    kept = json_file(record / "verify-record.json").get("name_fixes") if record else {}
+    return kept if isinstance(kept, dict) else {}
+
+
+def json_file(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def names_only(path: Path, model=None) -> int:
+    """Check only the people's names of a note already verified; returns how many were corrected."""
+    text = path.read_text(encoding="utf-8")
+    record = job_dir(text)
+    if record is None or not json_file(record / "verify-record.json").get("verified_at"):
+        raise VerifyError("not a verified note with its working files; verify it first")
+    front, body = split_note(text)
+    transcript, description = job_files(text)
+    changes: list[str] = []
+    model = in_language(model or Model(), text)
+    before = people_check.SECTION.search(body)
+    body = people_check.SECTION.sub("", body)
+    transcript = people_check.respell(transcript, still_true(earlier_fixes(record), body))
+    with model:
+        found = people_pass(text, body, transcript, description, model)
+    front, body = respell_note(front, body, found, changes)
+    # a name doubtful before and not reached this time stays doubtful
+    settled = found["people"] + [{"heard": n, "name": n, "status": "unconfirmed"} for n in found["unanswered"]
+                                 if before and people_check.stands_in(n, before.group(0))]
+    doubtful = people_check.unconfirmed(settled, body)
+    if doubtful:
+        spot = re.search(r"(?m)^(?:## (?:Claims checked|References)$|> \[!info\]- Verification log$|\[\^\d+\]: )", body)
+        at = spot.start() if spot else len(body)
+        body = body[:at].rstrip("\n") + f"\n\n{doubtful}\n\n" + body[at:]
+    lines = [line for line in changes + unanswered_line(found["unanswered"]) if f"> - {line}\n" not in f"{body}\n"]
+    if lines:
+        listed = "".join(f"> - {line}\n" for line in lines)
+        marker = "> [!info]- Verification log\n"
+        if marker in body:
+            body = body.replace(marker, marker + listed, 1)
+        else:
+            spot = re.search(r"(?m)^\[\^\d+\]: ", body)
+            at = spot.start() if spot else len(body)
+            body = body[:at].rstrip("\n") + f"\n\n{marker}{listed}\n" + body[at:]
+    body = body.rstrip("\n") + "\n"
+    if front + body != text:
+        front = re.sub(r'(?m)^updated: .*$', f'updated: "{notes.utc_now()}"', front)
+        issues = podnote.validate(front + body)
+        if issues:
+            raise VerifyError("the note fails the metadata check: " + ", ".join(issues))
+        if path.read_text(encoding="utf-8") != text:
+            raise VerifyError("the note changed during the check; not written")
+        podnote.atomic_write(path, front + body)
+    keep_names(found)
+    fresh = {"people": found["people"], "people_evidence": found["evidence"], "people_unanswered": found["unanswered"],
+             "name_fixes": {**still_true(earlier_fixes(record), body), **found["fixes"]}}
+    if already_verified(text, front):                    # still the note that was verified, respelled
+        fresh["note_sha256"] = hashlib.sha256((front + body).encode()).hexdigest()
+    merge_record(record / "verify-record.json", **fresh)
+    return len(changes)
 
 
 def already_verified(text: str, front: str) -> bool:
@@ -1167,7 +1319,7 @@ def cell(text: str) -> str:
 
 def strip_generated(body: str) -> str:
     """Remove what this pass writes (and the old QA pass wrote), so a rerun starts clean."""
-    body = re.sub(r"(?ms)^## (Claims checked|References|QA|Verification)\n.*?(?=^## |\Z)", "", body)
+    body = re.sub(r"(?ms)^## (Claims checked|Names not confirmed|References|QA|Verification)\n.*?(?=^## |\Z)", "", body)
     body = re.sub(r"(?ms)^> \[!info\]- Verification log\n(?:>.*\n?)*", "", body)
     body = re.sub(r"(?m)^\[\^\d+\]: .*\n?", "", body)
     return re.sub(r"\n{3,}", "\n\n", body).rstrip("\n") + "\n"
@@ -1208,6 +1360,7 @@ def render_references(grouped: dict[str, list[dict]], quotes: list[str], ideas: 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("note")
+    parser.add_argument("--names", action="store_true", help="only check the people's names of a note already verified")
     args = parser.parse_args()
     import users
     refused = users.admin_only("run the validation pass")
@@ -1215,6 +1368,9 @@ def main() -> int:
         results.emit("STOPPED", f"{refused}")
         return 1
     try:
+        if args.names:
+            print(f"Names: {names_only(Path(args.note))} corrected")
+            return 0
         changes, claims = verify(Path(args.note))
     except VerifyError as error:
         results.emit("STOPPED", f"{error}")

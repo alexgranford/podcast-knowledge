@@ -266,15 +266,30 @@ scripts/podsearch.py "<show>" "<words>" [--period "this year"] [--all] [--dry-ru
 
 **Calls** (one model session):
 
-1. Inventory: work types, clean titles, up to six checkable claims with a search query each.
-2. Names-and-works verdicts.
-3. Claims verdicts.
+1. The people (6.7.1, below): who each one is, then how each name is spelled. Everything after reads the corrected note.
+2. Inventory: work types, clean titles, up to six checkable claims with a search query each.
+3. Verdicts on the other names (organisations and the like) and the works.
+4. Claims verdicts.
+
+A name, person or work an answer leaves out is asked about once more; a name that still could not be checked is listed in the note's verification log.
+
+**The people's names (6.7.1, `people_check.py`):** a speech model writes a name as it sounds, so someone quoted once is often misspelled.
+
+- **Who** — every person in the summary, the key themes and the credit of each quote, up to 60 a note, the quoted first. The hosts are left out: the registry spells them. Names in Latin script only.
+- **What the episode says they are** — their job, organisation or field, read from the transcript around the name.
+- **Evidence** — the title and show notes, the names already confirmed for this show, Wikipedia, and a web search for the name with that role; when that settles nothing, one more search for the role with the first name.
+- **Corrected** when the evidence cited spells it differently, that spelling is the commoner one there, it could have been heard as written (nearly the same letters, or the same consonants), and that evidence fits who they are. An occupation alone ("historian") does not identify anyone, unless three sources agree. With one name the same and the other only sharing its first letter, three sources and two words of the role are needed.
+- **Where** — everywhere in the note: guests, summary, themes, quote credits, and the surname on its own, unless someone else in the episode has it or it is also an ordinary word there. Addresses, titles of works and the sources' own titles stay. The publisher's own title stays. The digest reads the transcript with the same corrections.
+- **Not confirmed** — a name no source settles stays as heard and is listed under "Names not confirmed". A little-known person often ends there.
+- **Remembered** — confirmed names are kept per show in `people.json` and need no search next time.
+- **One note again** — `podverify.py --names "<note>"` checks only the people's names of a note already verified.
 
 **Evidence:**
 
 | for | sources |
 | --- | --- |
-| names and works | the episode description; Wikipedia search; Wikidata "instance of" |
+| people | the title and show notes; this show's confirmed names; Wikipedia search; Brave Search |
+| other names and works | the episode description; Wikipedia search; Wikidata "instance of" |
 | books | a Brave web search for the real title and author, then Open Library (latest English print edition), else an Amazon UK search |
 | claims | Wikipedia full-text search, OpenAlex, Brave Search |
 | quotes | the transcript |
@@ -292,7 +307,8 @@ scripts/podsearch.py "<show>" "<words>" [--period "this year"] [--all] [--dry-ru
 
 - **`verify-record.json`** — everything the model saw and decided; a note already verified is skipped.
 - **Wikimedia** — rate-limits by User-Agent, so `PODNOTE_CONTACT` is sent with every call; at most about 65 calls a pass; waits when asked; skips a host that keeps refusing.
-- **Without a Brave key** — names, books and quotes are still checked; claims get no web evidence. With a key, every failed search (limit reached, key refused, unreachable) is recorded in `web-search.log` and shown by `podstatus.py`.
+- **Brave searches** — one or two for each person not already known, usually 5 to 25 a note.
+- **Without a Brave key** — names (against the show notes and Wikipedia only), books and quotes are still checked; claims get no web evidence. With a key, every failed search (limit reached, key refused, unreachable) is recorded in `web-search.log` and shown by `podstatus.py`.
 - **The key's name** is the skill's own, because Hermes never hands its own keys to skill scripts.
 
 ### Several users
@@ -656,7 +672,8 @@ erDiagram
 | `asr/` | the speech-detection result, the window plan, every window's raw and accepted answer (with its `asr_hint` outcome), the ordered transcript (`transcript-v1.json`, never changed after it is made), the vocabulary check (`vocab-check-v1.json`, 6.7) and the corrected copy the note was written from (`transcript-note-<fingerprint>.json`, 6.7, only when a name was fixed) |
 | `podnote/<model>/` | each model call's output, with `inputs.sha256` so a changed input sets them aside |
 | `note-record.json` | what made the note: skill version, model, tags and tag suggestions, `language`, `language_slips`, the note's path and hash, problems |
-| `verify-record.json` | what the validation pass saw and decided: inventory, evidence, verdicts, changes, the note's hash |
+| `verify-attempt.json` | the same for a pass whose note could not be written; removed by the next that succeeds |
+| `verify-record.json` | what the validation pass saw and decided: the people and their evidence, the name corrections, inventory, evidence, verdicts, changes, the note's hash |
 
 **Logs and markers** (state folder)
 
@@ -664,6 +681,7 @@ erDiagram
 | --- | --- |
 | `done.txt`, `failed.txt` | every finished and failed episode: when, link, status or reason |
 | `verify-retry.json` | validation passes waiting to be tried again |
+| `people.json` | the people's names confirmed so far, per show: role, source, when, and how each was misheard |
 | `queue.txt`, `queue-state.json` | read-only exports of the queue in the store |
 | `notify.log` | every message to a person: sent, skipped or failed, by name; no address or text |
 | `shows-changes.log`, `shows-digest.json` | every registry change, and where the weekly digest got to |
@@ -798,6 +816,7 @@ scripts/podmonitor.py           followed shows (Apple and YouTube) -> new episod
 scripts/podshows.py             show registry: hosts, links, language, followers, fixes, advertisers; Shows.md
 scripts/podsearch.py            queue a show's episodes whose titles match a phrase
 scripts/podverify.py            external validation of names, works, quotes and claims
+scripts/people_check.py         the spelling of every person a note names, against outside sources
 scripts/users.py                the people who use the skill, by name, and who is asking
 scripts/notify.py               one message to one person through Hermes (only people Hermes lets in)
 scripts/podusers.py             the admin's commands for people: list, rename, block, limit, identity
