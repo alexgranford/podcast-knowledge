@@ -34,8 +34,8 @@ def test_what_is_missing_is_named(monkeypatch, tmp_path):
     missing = lambda **kw: " ".join(words for state, words in ask(monkeypatch, tmp_path, **kw) if state == "MISSING")  # noqa: E731
     assert f"speech model: {SPEECH} is not on the server" in missing(models=[omlx_text.TEXT_MODEL])
     assert "as a speech model" in missing(models=[SPEECH, omlx_text.TEXT_MODEL], kind="text")
-    assert "refuses the key" in missing(status=401)
-    assert "no answer at" in missing(error=requests.ConnectionError("invented-key"))
+    assert "refused the request" in missing(status=401)
+    assert "no usable answer from" in missing(error=requests.ConnectionError("invented-key"))
     (tmp_path / "file").write_text("")
     monkeypatch.setattr(check_setup, "writable", lambda path: False)
     assert "notes folder" in missing(models=[SPEECH])
@@ -57,7 +57,7 @@ def test_a_standard_server_is_enough_and_its_models_are_said_to_be_untried(monke
 
 
 def test_the_trial_never_repeats_what_a_server_said_and_an_optional_gap_does_not_stop_it(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr(check_setup, "checks", lambda: [("OK", "packages"), ("MISSING", "YouTube: PODNOTE_YTDLP names no program (x)")])
+    monkeypatch.setattr(check_setup, "checks", lambda: [("OK", "packages"), ("MISSING", "YouTube: yt-dlp was not found at x. Check PODNOTE_YTDLP")])
     monkeypatch.setattr(sys, "argv", ["check_setup.py", "--try"])
     monkeypatch.setenv("PODNOTE_SERVER_URL", "http://127.0.0.1:1")
     import omlx_client

@@ -4,28 +4,31 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 ## [6.8.0] - 2027-01-01
 
+Use podcast-knowledge with more agents and more model servers. Existing oMLX settings still work.
+
+**When updating:** Run `python3 scripts/setup_vad.py` once, with the Python that runs the skill. Until then, transcription stops with the message "VAD runtime readiness/hash validation failed".
+
 ### Added
 
-- **Any standard model server on Apple Silicon.** Speech needs `/v1/audio/transcriptions` and text `/v1/chat/completions`; one server can do both, or two share the work. Differences are settled for you: what the model is called, a 25 MB upload limit, answers without times, and how thinking is switched off. The manual says which servers were tried and how far. oMLX keeps its extras: the skill loads and unloads its models.
-- **`PODNOTE_SERVER_URL` and `PODNOTE_SERVER_KEY`** replace `OMLX_BASE_URL` and `OMLX_SCRIPT_API_KEY`, which still work. A key is needed only where the server asks for one.
-- **`scripts/check_setup.py`** names what is ready and what is missing, and with `--try` sends each model one tiny request. It never prints a key.
-- **Any agent that reads `SKILL.md`.** The manual has a set-up for agents other than Hermes, with the queue and followed shows on `cron` or any scheduler, and `SKILL.md` says what to do without a queue.
-- **Settings in `~/.podcast-knowledge/settings.env`** are read when the skill folder has no `.env`. Skill installers replace the folder at each update, and a `.env` in it was lost.
+- **More agents.** The manual explains how to install the skill in agents other than Hermes, and how to schedule the queue and followed shows with `cron` or another scheduler. `SKILL.md` explains what to do without a schedule.
+- **More model servers.** The skill uses `/v1/audio/transcriptions` for speech and `/v1/chat/completions` for text, on one server or on two. The manual lists the servers tested. With oMLX, the skill still loads and unloads the models.
+- **A set-up check.** `scripts/check_setup.py` lists what is ready and what is missing. `--try` also sends each model a short request.
+- **Settings outside the skill folder.** `~/.podcast-knowledge/settings.env` is read when the skill folder has no `.env`, so your settings are kept when an installer replaces the folder.
+- **`PODNOTE_SERVER_URL` and `PODNOTE_SERVER_KEY`** set the model server for speech, and for text too unless `PODNOTE_BASE_URL` is set. `OMLX_BASE_URL` and `OMLX_SCRIPT_API_KEY` still work.
 
 ### Changed
 
-- **The takeaway says one specific thing.** The sentence under the participants, which is also the quote in the chat message, used to name every subject.
-- **A separate text server now does all the text:** the source checks used the speech server's text model even when `PODNOTE_BASE_URL` was set.
-- **The settings file's values are no longer put into the environment,** where the programs the skill starts inherited them. What the shell or Hermes sets is still inherited.
-- **The README is short,** with a real example. Installation, architecture and the data model moved to the manual, and maintenance in `SKILL.md` to `references/maintaining.md`.
-- **The speech-detection folder** is by default inside `PODNOTE_STATE`; `/var/lib/podnote/vad-runtime` is still used where it exists.
+- **Takeaway.** The sentence under the participants now gives one specific idea from the episode. The chat message quotes it.
+- **Documentation.** The README is a shorter overview with a link to a real note. The manual starts with installation and everyday use. The architecture and the data model follow.
+- **Separate text server.** When `PODNOTE_BASE_URL` is set, that server now handles the source checks as well as the notes.
+- **Settings file.** The skill reads its values directly and does not add them to the environment of the programs it starts.
+- **Speech-detection folder.** The default is now inside `PODNOTE_STATE`. An existing `/var/lib/podnote/vad-runtime` is still used.
 
 ### Fixed
 
-- **`hermes skills install alexgranford/podcast-knowledge/` passes Hermes's install scan,** which stopped at harmless wording and at settings read in a way it does not accept.
-- **A text server address ending in `/v1`,** as the example in `.env.example` did, was asked at `/v1/v1/…` and never answered.
-
-**After updating, run `scripts/setup_vad.py` once:** `podcast_vad.py` changed, and transcription stops until its readiness record matches.
+- **Hermes installation.** `hermes skills install alexgranford/podcast-knowledge/` passes the Hermes install scan.
+- **Text server address.** An address ending in `/v1` now works.
+- **Commands for several shows.** `SKILL.md` quotes them, so the shell keeps the shows together.
 
 ## [6.7.2] - 2026-12-21
 

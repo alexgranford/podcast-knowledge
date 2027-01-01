@@ -1,6 +1,12 @@
 # podcast-knowledge manual
 
-How to install, run, tune and troubleshoot podcast-knowledge. The [README](../README.md) says what it is and shows an example.
+How to install, run and maintain podcast-knowledge. The [README](../README.md) gives an overview and an example.
+
+**Three terms used below:**
+
+- **Window** — about 15 minutes of audio, transcribed in one request.
+- **Validation pass** — the second pass over a saved note. It checks quotes against the transcript, and names, works and claims against outside sources.
+- **Themes digest** — one note on what several episodes argued, by theme.
 
 **Contents:** [Prerequisites](#prerequisites) · [Installation](#installation) · [Usage](#usage) · [Configuration](#configuration) · [Models](#models) · [How it works](#how-it-works) · [Architecture](#architecture) · [Data definitions](#data-definitions) · [Testing and validation](#testing-and-validation) · [Limitations and failure modes](#limitations-and-failure-modes) · [Repository layout](#repository-layout)
 
@@ -8,15 +14,15 @@ How to install, run, tune and troubleshoot podcast-knowledge. The [README](../RE
 
 | need | what | notes |
 | --- | --- | --- |
-| required | a Mac with Apple Silicon for the models | memory and models: see [The reference models](#the-reference-models) |
+| required | a Mac with Apple Silicon for the reference models | see [The reference models](#the-reference-models) |
 | required | Python 3.11+ and `ffmpeg` (with `ffprobe`) | on the machine that runs the scripts |
 | required | a model server for speech and one for text, or one for both | see [Model servers](#model-servers) |
 | required | a notes folder, a state folder and a cache folder | the cache holds about 0.5–1 MB of text per episode; audio only while it is transcribed |
-| required | network access to Apple Podcasts | catalogue, feeds, audio |
+| required | network access to Apple Podcasts | for the catalogue, the feeds and the audio |
 | for YouTube | [yt-dlp](https://github.com/yt-dlp/yt-dlp) in its own venv, with Node.js or Deno | see [YouTube](#youtube) |
-| optional | an agent that reads `SKILL.md`, and a scheduler | asking in plain words; the queue and followed shows. See [With any agent](#with-any-agent) and [With Hermes](#with-hermes) |
-| optional | a [Brave Search API](https://brave.com/search/api/) key | web evidence for claims, the real names of cited books |
-| optional | Wikipedia, Wikidata, Open Library, OpenAlex | without them the validation pass does less; notes are still written |
+| optional | an agent that supports [Agent Skills](https://agentskills.io), and a scheduler | for requests in plain words, the queue and followed shows. See [With any agent](#with-any-agent) and [With Hermes](#with-hermes) |
+| optional | a [Brave Search API](https://brave.com/search/api/) key | for web evidence on claims and the real names of cited books |
+| optional | access to Wikipedia, Wikidata, Open Library and OpenAlex | without it the validation pass checks less; notes are still written |
 | optional | a metadata standard of your own in the notes folder | see [Notes: format and checks](#notes-format-and-checks) |
 
 | file | what it installs | where |
@@ -27,7 +33,7 @@ How to install, run, tune and troubleshoot podcast-knowledge. The [README](../RE
 
 ## Installation
 
-Run these on the machine that will run the scripts.
+Run these on the computer that will run the scripts. To use the skill through an agent, start with [With any agent](#with-any-agent) or [With Hermes](#with-hermes).
 
 1. **Code and packages.**
 
@@ -38,8 +44,8 @@ Run these on the machine that will run the scripts.
    ffmpeg -version                                # must work; install ffmpeg first if it does not
    ```
 
-2. **Model server.** Start one and note its address: see [Model servers](#model-servers) for what each needs.
-   - Plain `http://` is accepted only for this machine or the local network, for speech and text alike; anything else needs `https://`.
+2. **Model server.** A model server is a program that runs a model and answers requests over HTTP. Start one and note its address. [Model servers](#model-servers) lists the ones tested.
+   - Use `http://` only for this computer or your local network. Any other address needs `https://`.
 3. **Settings** (see [Configuration](#configuration)).
 
    ```bash
@@ -51,7 +57,7 @@ Run these on the machine that will run the scripts.
 4. **Speech-detection runtime:** `python3 scripts/setup_vad.py`.
    - Installs `requirements-vad.txt` into its own venv and self-tests the bundled Silero model.
    - Writes `READY.json` with checksums of the model, `scripts/podcast_vad.py`, the window policy and the installed versions.
-   - Transcription checks that record before every job, and stops with "VAD runtime readiness/hash validation failed" after an update that changed one of them: run the script again.
+   - Transcription checks this record before every job. If an update changed one of these, the job stops with "VAD runtime readiness/hash validation failed". Run the script again.
 5. **For YouTube:** yt-dlp in a venv of its own, and `PODNOTE_YTDLP` pointing at it.
 
    ```bash
@@ -59,37 +65,46 @@ Run these on the machine that will run the scripts.
    # .env: PODNOTE_YTDLP=/path/to/yt-dlp/bin/yt-dlp
    ```
 
-6. **Check the set-up:** `python3 scripts/check_setup.py` names whatever is still missing and changes nothing. With `--try` it also sends each model one tiny request, which can take minutes the first time, while the model is fetched or loaded.
+6. **Check the set-up:** `python3 scripts/check_setup.py` lists what is still missing. It changes none of your files. With `--try` it also sends each model a short request. The first one can take minutes while the server downloads or loads the model. The check does not process an episode, test the scheduled jobs or use the Brave Search key.
 
 ### With any agent
 
-An agent that reads `SKILL.md` and can run commands can use the skill: it finds the right script for what you ask, runs it and passes on the answer. `npx skills add alexgranford/podcast-knowledge` puts the skill where Claude Code, Codex, Cursor and many others look for it; for another agent, copy this folder into its skills folder.
+The agent reads `SKILL.md`, finds the right script for your request, runs it and tells you the result. This command adds the skill for your user account. It was tested for Claude Code, Codex and Cursor, and the installer supports many other agents:
 
-1. **Keep your own files outside the skill folder,** because an installer replaces that folder at each update:
+```bash
+npx skills add alexgranford/podcast-knowledge -g
+```
+
+For an agent the installer does not list, copy this repository into the agent's skills folder.
+
+1. **Keep your own files outside the skill folder.** The installer replaces that folder at each update.
 
    ```bash
    mkdir -p ~/.podcast-knowledge && chmod 700 ~/.podcast-knowledge
    python3 -m venv ~/.podcast-knowledge/venv
-   ~/.podcast-knowledge/venv/bin/pip install -r <skill folder>/requirements.txt
-   cp <skill folder>/.env.example ~/.podcast-knowledge/settings.env && chmod 600 ~/.podcast-knowledge/settings.env
+   SKILL=~/.agents/skills/podcast-knowledge                 # change this if your agent keeps skills elsewhere
+   ~/.podcast-knowledge/venv/bin/pip install -r "$SKILL/requirements.txt"
+   cp "$SKILL/.env.example" ~/.podcast-knowledge/settings.env
+   chmod 600 ~/.podcast-knowledge/settings.env
    ```
 
-   Fill in `settings.env`; it is read when the skill folder has no `.env`. Then steps 4 to 6 above, with `~/.podcast-knowledge/venv/bin/python` in place of `python3`.
-2. **One episode at a time needs nothing more.** The agent makes the note and checks it while you wait.
+   Start the model server (step 2 above) and fill in `settings.env`. The skill reads this file when its own folder has no `.env`. Then run `cd "$SKILL"` and follow steps 4 to 6 above, with `~/.podcast-knowledge/venv/bin/python` in place of `python3`.
+2. **For single episodes, you are ready.** The agent makes the note and checks it while you wait.
 3. **For a queue and followed shows, schedule two jobs,** with `cron`, `launchd` or the agent's own scheduler. For `cron`:
 
    ```bash
-   */5 * * * *  ~/.podcast-knowledge/venv/bin/python <skill folder>/scripts/podqueue.py run
-   7,37 * * * * ~/.podcast-knowledge/venv/bin/python <skill folder>/scripts/podmonitor.py
+   */5 * * * *  ~/.podcast-knowledge/venv/bin/python ~/.agents/skills/podcast-knowledge/scripts/podqueue.py run
+   7,37 * * * * ~/.podcast-knowledge/venv/bin/python ~/.agents/skills/podcast-knowledge/scripts/podmonitor.py
    ```
 
-   - `ffmpeg` must be on the job's `PATH`, which in `cron` is short: add a `PATH=` line if it is not found.
-   - The first makes at most one note per run, and sends the themes digests when they are due; the second looks for new episodes of the shows you follow.
-   - A job prints a message when a note is ready or has failed, and nothing otherwise. `cron` mails it; an agent's scheduler can send it on.
-   - Tell your agent that the queue is scheduled, so that it queues a link instead of making the note at once.
-4. **Optional jobs:** `podshows.py digest` weekly for changes to your shows, and `ytdlp_update.py` weekly with YouTube.
+   - `cron` uses a short `PATH`. If `ffmpeg` is not found, add a `PATH=` line.
+   - The first job makes at most one note per run. It also writes the themes digests when they are due.
+   - The second job looks for new episodes of the shows you follow.
+   - A job prints a message when a note is ready or has failed. Otherwise it prints nothing. `cron` can e-mail the message to you, and an agent's scheduler can pass it on.
+   - Tell your agent that the queue is scheduled. It then queues a link instead of making the note at once.
+4. **Optional weekly jobs:** `podshows.py digest` reports changes to your shows. `ytdlp_update.py` keeps yt-dlp up to date if you use YouTube.
 
-Messages sent straight to a chat app, and other people following shows from their own chat, need Hermes.
+Two features need Hermes: messages sent directly to a chat app, and other people following shows from their own chat.
 
 ### With Hermes
 
@@ -101,20 +116,20 @@ Messages sent straight to a chat app, and other people following shows from thei
    hermes skills install alexgranford/podcast-knowledge/      # the / at the end is needed
    ```
 
-   It lands in `~/.hermes/skills/podcast-knowledge/`. Run the commands below from that folder.
+   Hermes installs the skill in `~/.hermes/skills/podcast-knowledge/`. Run the commands below from that folder.
 
-   - Hermes shows its security scan and asks before it installs. Or copy this folder into Hermes's skills folder yourself, for example `~/.hermes/skills/media/podcast-knowledge/` (in Docker `/opt/data/skills/…`).
-   - Install `requirements.txt` into the Python Hermes runs tools with: in the Docker image, `/opt/hermes/.venv`.
-   - Add the packages and `ffmpeg` to the image, so a rebuild keeps them.
-2. **Settings** go in Hermes's `.env`; the skill folder needs none. Hermes rereads it for every cron run, so no restart is needed.
+   - Hermes shows its security scan and asks you before it installs. You can also copy this folder into the Hermes skills folder yourself, for example `~/.hermes/skills/media/podcast-knowledge/` (in Docker `/opt/data/skills/…`).
+   - Install `requirements.txt` into the Python that Hermes uses to run tools. In the Docker image this is `/opt/hermes/.venv`.
+   - In Docker, add the packages and `ffmpeg` to the image so that a rebuild keeps them.
+2. **Settings** go in the Hermes `.env`. The skill folder needs none. Hermes reads the file again for every cron run, so you do not need to restart it.
 3. **Speech-detection runtime:** build it once, with the same Python (`scripts/setup_vad.py`).
-4. **Wrappers:** copy `hermes/` to `~/.hermes/scripts/` (in Docker `/opt/data/scripts/`), and check each with a dry start, which prints the script and Python it would run and runs nothing:
+4. **Wrappers:** copy `hermes/` to `~/.hermes/scripts/` (in Docker `/opt/data/scripts/`). Check each one with `--check`, which prints the script and the Python it would use, and runs nothing:
 
    ```bash
    python3 ~/.hermes/scripts/podcast-queue.py --check
    ```
 
-5. **Cron jobs:** each runs a script with no model and sends its output to `<channel>` (`telegram`, `discord`, `signal`, `platform:chat_id` for WhatsApp, or `origin`); empty output sends nothing.
+5. **Cron jobs:** each job runs a script without a model and sends its output to `<channel>`: `telegram`, `discord`, `signal`, `origin`, or `platform:chat_id` for WhatsApp. A job with no output sends nothing.
 
    ```bash
    hermes cron create "*/5 * * * *" --name podcast-queue --script podcast-queue.py --no-agent --deliver <channel>
@@ -123,34 +138,13 @@ Messages sent straight to a chat app, and other people following shows from thei
    hermes cron create "40 5 * * 0" --name yt-dlp-update --script yt-dlp-update.py --no-agent --deliver <channel>   # with YouTube
    ```
 
-6. **First link:** send one to Hermes. The agent queues it (see `SKILL.md`) and replies with one line naming the language; a message follows when the note is written or has failed.
+6. **First link:** send one to Hermes. The agent queues it and replies with one line that names the language. A message follows when the note is ready or has failed.
 
 **How the wrappers find things:**
 
 - **The skill** — under `~/.hermes/skills/`, or `PODNOTE_SKILL_DIR`.
-- **The Python** — `PODNOTE_PYTHON`, else the Docker image's `/opt/hermes/.venv`; Hermes may start cron scripts on its own managed environment, which lacks the skill's packages.
+- **The Python** — `PODNOTE_PYTHON`, else `/opt/hermes/.venv` in the Docker image. Hermes may start cron scripts in an environment of its own, which does not have the skill's packages.
 - **The notes folder** — must be mounted into the container when Hermes runs in Docker.
-
-### Updating
-
-```bash
-git pull
-python3 -m pip install -r requirements.txt
-python3 scripts/setup_vad.py                  # only needed if a job reports the readiness check failing
-python3 -m pytest -q tests
-```
-
-- **Untouched by an update:** settings, `names.txt`, the queue, the show registry and the notes.
-- **From before the queue's store:** the first run moves the queue and requests into it one time and keeps the old files as `*.before-store`.
-- **Wrappers:** copy `hermes/` again when one changed.
-- **After upgrading Hermes:** run `scripts/check_hermes.py`.
-- **An installed skill** is not updated by a merged pull request. After copying a change into it, run its tests and confirm the cron runtime uses it:
-
-  ```bash
-  python3 scripts/check_install.py --installed <installed-skill-dir> --wrapper <hermes-scripts-dir>/podcast-monitor.py
-  ```
-
-  A nonzero exit means the cron runtime still runs different code. The check covers the monitor and the queue, registry and source modules it calls, and confirms by the wrapper's `--check` dry start that the wrapper is this checkout's and starts the installed monitor.
 
 ### Your first note
 
@@ -162,7 +156,7 @@ With the model server running and the settings filled in:
    python3 scripts/podnote.py "https://podcasts.apple.com/us/podcast/the-rest-is-science/id1853007888?i=1000791914284"
    ```
 
-   Transcription runs at about seven times real time on the recommended minimum; writing the note takes a few minutes more. It ends with:
+   On the 24 GB Mac used for the measurements, transcription ran at about eleven times real time: an hour of audio took five to six minutes. Writing the note takes a few minutes more. The command ends with:
 
    ```
    NOTE: <PODNOTE_ROOT>/Podcasts/<Show>/<date> - <Episode>.md
@@ -175,7 +169,41 @@ With the model server running and the settings filled in:
    python3 scripts/podverify.py "<the note path printed after NOTE:>"
    ```
 
-3. **Hands-off:** schedule the queue, [with any agent](#with-any-agent) or [with Hermes](#with-hermes).
+3. **Automate it.** Schedule the queue [with any agent](#with-any-agent) or [with Hermes](#with-hermes).
+
+### Updating
+
+An update leaves your settings, `names.txt`, the queue, the show registry and the notes as they are, if you keep them outside the skill folder.
+
+1. **Get the new version,** the way you installed it:
+
+   ```bash
+   npx skills update podcast-knowledge -g                          # installed with npx skills
+   hermes skills update podcast-knowledge                          # installed with Hermes
+   git pull                                                        # a clone
+   ```
+
+2. **Update the packages and the speech-detection runtime,** with the Python that runs the scripts:
+
+   ```bash
+   python3 -m pip install -r requirements.txt
+   python3 scripts/setup_vad.py
+   python3 scripts/check_setup.py
+   ```
+
+Also:
+
+- **Your own files in a clone** — `.env` is git-ignored and stays.
+- **From a version without the queue's database** — the first run moves the queue and requests into it and keeps the old files as `*.before-store`.
+- **Hermes wrappers** — copy `hermes/` again when one has changed.
+- **After upgrading Hermes** — run `scripts/check_hermes.py`.
+- **A copy you deploy yourself** — run its tests, then confirm that the scheduled job uses it:
+
+  ```bash
+  python3 scripts/check_install.py --installed <installed-skill-dir> --wrapper <hermes-scripts-dir>/podcast-monitor.py
+  ```
+
+  A nonzero exit means that the scheduled job runs different code. The check compares the monitor, queue, registry and source modules, and runs the wrapper with `--check` to confirm that it starts the installed monitor.
 
 ## Usage
 
@@ -196,65 +224,13 @@ scripts/podnote.py "<url>" --force --retranscribe       # transcribe again (the 
 | `NOTE: <path>` | the note written |
 | `STATUS: complete` | written, or already up to date; the only case with exit code 0 |
 | `STOPPED: <reason>` | no note written; the old one stays; no traceback |
-| `RETRY: later` | that stop is one a later try may fix |
-| `RETRY: no` | final: the transcription record gave up with windows already kept, and a later try would only transcribe the whole episode again; never retry it by hand |
+| `RETRY: later` | a later try may succeed |
+| `RETRY: no` | final. Transcription failed after some windows were kept, and another try would transcribe the whole episode again. Do not retry it by hand |
 | `EXISTS: <note>` | the episode already has this note |
-
-**Names context:**
-
-- **What is sent** — each speech window carries the episode's names and nothing else, separated by spaces (`Maya Lindqvist Daniel Okafor Ruth Calder`):
-  - the hosts (registry, `names.txt` or the feed), when they look like people: a show or publisher is not a host;
-  - people the episode's own credits name;
-  - guests and organisations the show notes name, when the title names them too or the notes do twice;
-  - last, the show's own short name (6.7): the title before any tagline ("Starlight" for "Starlight: Two Astronomers on the News"), when it is at most three words, so a coined name is spelled as the show spells it. A longer name is ordinary words, and is what a host says first ("Welcome to …"), which the read-back check would take for the context. The show's name is kept even when the registry has learned it as one of its own advertisers (from its self-promotion reads).
-- **Left out** — labels, the episode title, a long show title or its tagline, the description, links, sponsor copy, chapter headings and a capitalised phrase named once. With no reliable name and no short show name, the window is sent without context.
-- **Why names only** — the earlier context (show, hosts, title and description) was read back into the transcript in about a quarter of windows, and each such window took up to three requests.
-- **Effect** — it can fix a rare name's spelling ("Maia" → "Maya"). It can also change a name that was right: a comparison of 10 windows found a few spellings fixed, one made worse, and most text the same as without context.
-- **Read back** — a window whose answer opens with the names word for word, has too few words for its length, or mostly repeats the context is transcribed once more without context.
-- **Limits:**
-  - a names list read out mid-speech, or a context of one name, cannot be told from speech naming those people, and is kept;
-  - an answer looping over the names in another order is caught only when it is also too short;
-  - another proper name the notes stress (a place, a product, a book) can be included.
-- **Record** — each accepted window keeps `asr_hint`: `sent`, `dropped: <why>`, `none` (no reliable name) or `not sent: <why>` (the ASR profile's model takes no hint), followed by `; looped: cut into N pieces` or `; short (<why>): cut into N pieces` when the window had to be cut (below), and `; N still short` when some pieces were still short at the smallest size. Records from before 6.6 say `used` for `sent`, and from before 6.1 can also hold `used (shorter hint)`.
-
-**Vocabulary check and name fixes (6.7):**
-
-- **What it is** — a check, after transcription and again just before the note is written, of how the transcript spells the names the episode is likely to say, and the misspellings safe to correct. It never changes the transcript itself, and a check that fails never stops an episode: the note is then written from the transcript as it is. It serves every speech model alike, and matters most for one that takes no names hint.
-- **Glossary** — the names context above, plus candidates too weak to send to the model (a wrong one would steer it) but fair to look for: names the show notes give once, and the title's own capitalised words when the title is in sentence case or the notes capitalise the word too ("Malacca"). Approved spellings — `names.txt` rules (for the episode's language) and the show's registry name fixes — are reported only when the transcript has the right spelling or the known wrong one.
-- **Each name is** `matched` (as spelled; a person by full name or surname), `suspect` (something close in spelling and sound: "Ruth Kalder" for Ruth Calder, "malaria" for Malacca), `matched, with suspects`, `conflict` (a word close to two names) or `not_observed` (perhaps never said: not proof of a dropped word). A surname alone counts only when capitalised, and another form of the same word ("India", "Indian", "Jews", "Jewish") never counts.
-- **Fixed** — in the copy the note is written from; the transcript on disk never changes. In any language written with spaces between words: an approved spelling's known wrong one (`names.txt`, the show's name fixes), as written ("We'll" is not "well"), when the rule changes the words: a rule that only adds an accent, an apostrophe or a hyphen ("Zoe => Zoë") is applied to the finished note only. In English only (elsewhere names change form with grammar): a misspelling of a person's full name, or of a show name of two or more words, when every word is capitalised, it is as many words as the name, at least one word other than "The", "of" and the like is exactly the name's and every other is close in spelling and sound, or very close in spelling ("Ruth Kalder" → Ruth Calder), and the name is nowhere spelled right in the episode (two spellings may be two people). "Ruth Carter" is another sound and is left alone. Surrounding quotation marks and a possessive after it are kept as said; an approved rule whose wrong spelling includes the possessive replaces it as the rule says.
-- **Never fixed** — by spelling likeness alone, a one-word name or a surname alone (suggested instead); a word close to two names, or overlapping another fix with a different result; a run across punctuation, joined to another word by a hyphen or slash ("Kalder-Smith"), or with a digit glued to it; a plural ("the Kalders"). Neither fixed nor suggested: a shortened first name ("Josh" for Joshua), another form of the same word, even by an approved rule ("Jewish", "Jews"), a word in a web or mail address, text spelled as another listed name, and a name the notes give once unless it looks like a person's.
-- **Kept with the note** — a copy with fixes is saved, under its fingerprint, just before the note is written (`asr/transcript-note-<fingerprint>.json`), and the note's record names it (`transcript_sha256`); copies for earlier notes are removed only after that. The fact check and the digest read quotes from the copy the record names, not from the raw transcript. A copy that cannot be saved stops the note before it is written. A re-make that fails before its note is written leaves the note, its copy and the record of how it was made as they were (the record gains only the failure); in the rare case that the note is written but its record is not, the fact check reads the previous note's copy until the next successful run. Host self-introductions are always taken from the transcript as heard.
-- **Your own rules still apply to the note** — as before 6.7, `names.txt` and the show's name fixes are also applied to the finished note's text, unconditionally: they are your rules, so they win there even where the check would not have fixed the transcript.
-- **Suggested** — every other suspect is given to the note model with the part of the transcript it occurs in (at most eight per part, most frequent first; only where the same spelling occurs wholly within that part, not in a web address, a listed name spelled right, or a word a combining mark continues): "“malaria” may be Malacca. Write the name only where the passage is about it; otherwise keep the word as it is." The model decides from the sentence.
-- **Where** — each suspect gives its window, the window's span and a few words around it. Never a finer time: Qwen3-ASR gives one segment per window, and Cohere's segments tile the window whatever was said, so neither says where a word was spoken.
-- **Record** — `asr/vocab-check-v1.json` (summary, each name with its source, status, count and suspects with places, the latest check's proposed fixes with their window and the words around them, its suggestions with how often each occurs, and the glossary's fingerprint); one summary line in the episode's log. A skipped or failed check removes an older report. What the published note used is its kept copy, not this report. `python3 scripts/vocab_check.py <job folder>` prints it for a person. An episode whose transcript was made before 6.7 is checked the next time it passes the transcription step.
-
-**Repetition loops:**
-
-- **What happens** — Qwen3-ASR can get stuck and write one word or one paragraph over and over (a 15-minute window came back as 8,000 words of "no no no"; others looped a paragraph from the middle on). The answer spans the whole window, so the coverage check accepts it.
-- **The check** — every answer, with or without a context, is measured: the share of its words inside six-word passages that occur five or more times. At 10% or more it is a loop. Over 845 saved windows the 11 looped ones measured 62% to 100% and no other more than 2%; a stutter, a chorus or a catchphrase stays far below.
-- **The remedy** — the same audio loops the same way, so asking again does not help. A looping answer with a context is asked for again without it, as for a read-back. One that loops without it is cut in two at the pause nearest the middle, so no word is cut, and each half is transcribed alone; a half that loops is cut again, and so on down to pieces of about 30 seconds (a 69-second stretch looped where both of its halves did not). The pieces become one answer for the window.
-- **Failure** — a stretch under a minute that still loops stops the episode with `the speech model keeps looping on N seconds of audio, at T s in the window, even cut into pieces`; no looped text is kept.
-
-**Too few words (6.7):**
-
-- **What happens** — a speech model can return a sentence for a quarter of an hour of talk (a 14-minute window came back as 14 words). The coverage check does not see it when one segment spans the window. Before 6.7 this was caught only in answers asked with the names hint; a model that takes no hint (Cohere) was never checked.
-- **The check** — every answer, with the names hint or without, is measured against the speech VAD found in its audio, not the audio's length, so audio VAD classes as non-speech (music, silence) does not count against it: under 40 words per minute of speech is too short. Less than half a minute of speech is never judged. Scripts written without spaces (Chinese, Japanese, Thai…) count one word per two characters. Over 950 saved windows the slowest measured 91 words per minute of speech, most 150–220; none of 1,017 accepted windows (Qwen and Cohere) would have been caught.
-- **The remedy** — a short answer asked with the names is asked again without them; one still short is asked for again in pieces, as for a loop: cut in two at the pause nearest the middle (else the middle), each half cut again while it is still short, down to the same limits. A piece with no speech is not sent.
-- **Never worse than the answer** — the short answer is kept whole when the window is too small to cut, when a piece fails (a loop that survives the cuts, a failed cut), or when the pieces together have fewer words, loop, or miss speech; the record says why (`short (<why>): <reason>, kept whole`). Shortage alone never stops an episode.
-- **Still short** — a piece still short at the smallest size is kept as answered and counted in the window's record (`; N still short`) and logged.
-
-**Caches:**
-
-- **Per job and model** — every model output is kept under `<job>/podnote/<model>/`; a `--job-dir` rerun on the same model makes no model calls.
-- **Redo one call** — delete its file; **redo all** — delete the directory.
-- **Stale inputs** — the cache records what it was made from (`inputs.sha256`) and is set aside after a new transcript or a prompt change.
-- **Retranscribe** — `--retranscribe` moves `asr/` and `podnote/` into `previous-<time>/`, so no transcript is lost; a transcription begun in one language is not resumed in another.
 
 ### The queue
 
-podnote makes one episode per run. Scheduled jobs (no agent and no model in the scheduler) run everything around it. The names are those of the [Hermes jobs](#with-hermes); any scheduler can run the same programs:
+`podnote.py` makes the note for one episode per run. Scheduled jobs manage the queue, check finished notes and look for new episodes. The scheduler itself needs no agent or model. The names below are those of the [Hermes jobs](#with-hermes). Any scheduler can run the same programs.
 
 | program | scheduled job | what it does |
 | --- | --- | --- |
@@ -273,28 +249,28 @@ podnote makes one episode per run. Scheduled jobs (no agent and no model in the 
 | `podqueue.py list` | the queue, and any messages waiting to go out |
 | `podqueue.py remove <position\|link>`, `move <position\|link> <to>` | the admin changes the queue |
 | `podqueue.py export` | writes the store back as the files an earlier version reads, for a rollback |
-| `podshows.py quiet <show>[; <show>] = on\|off` | the admin: no message for each finished episode of these shows; failures are still reported |
-| `podshows.py themes <show>[; <show>] = on\|off` | the admin: these shows go into their group's themes digest, from now on; one without a group gets its own |
+| `podshows.py quiet "<show>[; <show>]" = on\|off` | the admin: no message for each finished episode of these shows; failures are still reported |
+| `podshows.py themes "<show>[; <show>]" = on\|off` | the admin: these shows go into their group's themes digest, from now on; one without a group gets its own |
 | `poddigest.py group <name> [--shows "<show>; <show>"] [--days mon-fri] [--time 07:00] [--skip sat,sun] [--knowledge <folder>] [--reader <text>] [--tags <tag, tag>] [--folder <folder>]` | the admin: makes or changes a group of shows with a digest of its own; only what is given changes, and `''` clears a setting |
 | `poddigest.py preview [--until DATE] [--days N] (--shows "<show>; <show>" \| --group <name>) [--save]` | writes a themes digest and prints its message and its note; sends nothing, and saves nothing unless `--save` (a note marked as a sample) |
 | `poddigest.py status` | which shows each digest covers, when it is due, where its notes go, and where it got to |
 
 **How it behaves:**
 
-- **One change, one transaction** — admitting an episode and recording who asked is one commit (the daily limit counts it at once); finishing an episode and writing its messages is another (a crash cannot lose them).
-- **Messages** — sent after the commit, one at a time; a failed or cut-off send is tried again after 5, 15, 60 and 180 minutes, then given up. An occasional duplicate is accepted; a lost message is not. The admin's copy of a finished note goes the same way. Without a delivery address for the admin, it is the queue job's output.
-- **Retries** — a failure a later try may fix is retried 1, 3, 6 and 12 hours after the first failure, then reported:
+- **Safe against crashes** — admitting an episode and recording who asked is one database transaction. Finishing an episode and writing its messages is another, so a crash cannot lose either.
+- **Messages** — sent one at a time, after the episode is recorded as finished. A failed send is tried again after 5, 15, 60 and 180 minutes, then given up and listed by `podstatus.py`. In rare cases a message arrives twice. Without a delivery address for the admin, their message is the job's output.
+- **Retries** — the queue tries again 1, 3, 6 and 12 hours after the first failure, and reports the failure if the last try fails too. This applies to:
   - Apple not listing the episode yet;
   - a server or network error;
   - audio not yet served for an episode under a day old;
   - YouTube's bot check, or a premiere;
-  - the model server unreachable, or failing mid-transcription (a part of the episode gets two tries; once the same part has failed both, the failure is final rather than the whole episode being transcribed again).
+  - the model server unreachable, or failing during transcription. If the same part of the episode fails twice, the failure is final and is reported at once.
 
-  Anything else (a removed video, a bad link, an incomplete note) is reported at once; the old note stays. Retries are silent.
-- **Long episodes** — a run stops podnote at 40 minutes (some schedulers, Hermes among them, allow a script one hour), and transcription runs at about seven times real time, so an episode over about three hours needs several runs. A run stopped by the time limit that saved new work carries on at the next tick, up to six times, without counting as a failure.
-- **Validation retries** — a failed pass is retried on its own 1, 3, 6 and 12 hours after its latest try: when the queue has nothing due, or on any tick once six hours late, so a busy queue cannot starve it. After the last try the note itself says "Not verified" in its verification log; a later check that succeeds replaces the line.
+  Anything else (a removed video, a bad link, an incomplete note) is reported at once, and the old note stays. Retries send no message.
+- **Long episodes** — one run lasts at most 40 minutes, because some schedulers, including Hermes, limit a script to one hour. An episode of more than about four hours therefore takes several runs. The next run continues from the saved work, up to six times, and this does not count as a failure.
+- **Validation retries** — a failed validation pass is tried again after 1, 3, 6 and 12 hours, when the queue has nothing due. A retry that is six hours late goes ahead of the queue. After the last try the note's verification log says "Not verified". A later check that succeeds replaces that line.
 - **Files** — `queue.txt` and `queue-state.json` are read-only exports of the store; `done.txt` and `failed.txt` are logs.
-- **Cache** — each episode's folder (`PODNOTE_CACHE/jobs/podcast-<id>/` or `youtube-<id>/`) keeps the transcript, part notes and records. The audio goes when the transcript is complete; the folder after `PODNOTE_KEEP_DAYS` days unused. At most once a day; queued episodes and the notes are never touched.
+- **Cache** — each episode's folder (`PODNOTE_CACHE/jobs/podcast-<id>/` or `youtube-<id>/`) keeps the transcript, part notes and records. The audio is deleted when the transcript is complete, and the folder after `PODNOTE_KEEP_DAYS` days without use. The clean-up runs at most once a day and never touches queued episodes or notes.
 
 ### Shows and monitoring
 
@@ -305,7 +281,7 @@ podnote makes one episode per run. Scheduled jobs (no agent and no model in the 
 - **Corrections** go through your agent: "hosts of X are A, B", "follow X", "X is in <language>", "link X = <channel link>".
 - **Logged** in `shows-changes.log` and summarised in the weekly digest; `Shows.md` in the podcasts folder is a generated, read-only overview.
 
-**Hosts maintain themselves from evidence**, without approvals:
+**The list of hosts is kept up to date from evidence.** No approval is needed:
 
 | evidence | effect |
 | --- | --- |
@@ -326,7 +302,7 @@ podnote makes one episode per run. Scheduled jobs (no agent and no model in the 
 | not listed yet | pending; after three days you are told once, and it stays eligible | a waiting video is looked up by id even after newer videos push it off the listings |
 | a failed read | decides nothing that check; never taken as absence | the same |
 | an empty listing | counts as a failed read: a feed served empty for a moment marks nothing as seen | the same |
-| coverage | complete: an episode the feed no longer lists is gone | bounded: absence proves nothing |
+| coverage | complete for what the feed lists; a publisher may remove older episodes | bounded: absence proves nothing |
 
 **Rules both share** (`podmonitor.Watch`):
 
@@ -348,7 +324,7 @@ podnote makes one episode per run. Scheduled jobs (no agent and no model in the 
 ```
 🟢 **<show>: <episode>**
 *<participants>*
-> <the one-sentence take>
+> <the takeaway, in one sentence>
 <the episode's link on Apple Podcasts or YouTube, whichever the note was made from>
 
 **Key themes**
@@ -358,7 +334,7 @@ podnote makes one episode per run. Scheduled jobs (no agent and no model in the 
 
 - **Format** — only the Markdown Telegram and WhatsApp both show: bold, italic, a quote, a bare link.
 - **Per platform** — Hermes converts it for Telegram; `notify.py` converts it to WhatsApp's marks (`*bold*`, `_italic_`), because `hermes send` passes WhatsApp text through unchanged.
-- **No language named** — whoever follows a show knows it.
+- **Language** — the message does not name the episode's language.
 - **The link** — the note's `source_url`, keeping only the query that names the episode (Apple's `i=`, YouTube's `v=`).
 - **A failure** — 🔴, the show and episode, and the reason in plain words.
 
@@ -366,7 +342,7 @@ podnote makes one episode per run. Scheduled jobs (no agent and no model in the 
 
 ### The themes digest
 
-A regular read in place of, or beside, the message per episode: what the latest episodes argued, by theme. The digest is a note; the chat gets its headlines and a link to it.
+A themes digest brings together the main arguments of recent episodes. You can receive it instead of the message for each episode, or as well. The digest is a note; the chat gets its headlines and a link to it.
 
 ```
 📚 **Podcast themes: week to <date>**
@@ -385,14 +361,17 @@ A regular read in place of, or beside, the message per episode: what the latest 
 
 The episodes, with links, come last. The note has no `source_url`, so `Podcasts.base` does not list it as an episode.
 
-- **Groups** — every digest is one group's, with its own schedule, note, message, progress and retries. A show put in a digest without a group gets one of its own, named after it.
-- **When** — on the group's `--days` from its `--time`, London time, summer and winter, at the queue's next turn and before the next episode. Unset, that is Mondays at 07:00. A late digest is written as soon as it can be, until the next one is due; what a missed one would have covered goes into the next.
-- **Days to skip** — on a `--skip` day nothing is written, tried again or handed over to be sent, and a digest still undone then is dropped for the next one. For weekdays only: `--days mon-fri --skip sat,sun`. Monday's digest then has the weekend's episodes. One finished after midnight goes out at the group's time on the first day not skipped. Sending itself knows nothing of this: a message handed over on an open day whose sending fails is tried again for a few hours, whatever the day.
+- **Groups** — every digest belongs to one group of shows, which has its own schedule, note and message. A show added to a digest without a group gets a group of its own, named after it.
+- **When** — the queue writes the digest on the group's `--days` from its `--time` (London time), before it starts the next episode. The default is Mondays at 07:00. A late digest is written as soon as possible. If the next one is already due, its episodes go into that one.
+- **Days to skip** — on a `--skip` day no digest is written, retried or handed over for sending. For weekdays only, use `--days mon-fri --skip sat,sun`; Monday's digest then includes the weekend's episodes.
+  - A digest that is unfinished when a skipped day starts is dropped, and its episodes go into the next one.
+  - A digest finished after midnight goes out at the group's time on the next day that is not skipped.
+  - A message already handed over is still retried for a few hours, whatever the day.
 - **What** — every note made before the digest's time since the show was added, and in no earlier digest. One episode is enough; none sends nothing. Above 15 episodes, the rest wait for the next one.
 - **Two phases** — the model plans the themes from the notes, where every subject is in view, then writes each theme from its own episodes' transcripts, where the detail is. A transcript already cleaned away (`PODNOTE_KEEP_DAYS`) leaves the notes.
 - **What the code decides** — the episode list, the links, "across n shows" and the marks. A digest whose themes cannot be traced to its episodes is refused.
 - **Unverified** — a note the validation pass has not finished with goes in, marked "(unverified)". It is not repeated once checked.
-- **Which model** — the local text model, or with `PODNOTE_DIGEST_MODEL=hermes` the main model set in Hermes. That is a plain request: no agent, tools or memory, so nothing said in a podcast can make it act. If it fails, the local model writes the digest. If Hermes' main model is hosted, the notes and transcripts in the digest are sent to it.
+- **Which model** — the text model you configured. With `PODNOTE_DIGEST_MODEL=hermes`, the main model set in Hermes writes the digest, and your text model takes over if that fails. The request has no agent, tools or memory, so nothing said in a podcast can make the model act. If the main Hermes model is hosted, it receives the digest's notes and transcripts.
 - **Figures** — a sentence with a figure that is nowhere in the material is left out of the summary box.
 - **Sending** — the note is saved first; the message goes through the outbox, in the transaction that records the episodes as covered. When the note cannot be saved, or does not meet your folder's rules, the chat gets the whole digest. A note of the same name that is not this digest is never written over.
 - **Failures** — tried again 1, 3, 6 and 12 hours after the first; then the admin is told, and the episodes go into the next digest.
@@ -407,10 +386,10 @@ scripts/poddigest.py group Gardening --shows "<show>; <show>" --knowledge "Libra
 With `--knowledge`, each theme is explained from that folder of reference notes: any Markdown articles, with definitions from a `Glossary.md` (`### term`, then its meaning) if there is one.
 
 - **How** — the model names the ideas a theme rests on that the library teaches, reads up to three articles, and answers one question from them, with the terms the theme uses and links to the articles.
-- **What is refused** — an explanation with a figure from nowhere or a dated one, one that retells the episode, one beside the theme's subject, and one that fails either check: each sentence against the articles, then a second opinion from the model's own knowledge. It may correct itself once. A theme left without one has no box, and no idea is explained twice in a digest.
-- **Not an authority** — the model that writes the boxes also checks them, so an error can slip through; the linked articles are there to check against.
-- **Private** — the folder is read only by the local text model, and only when its server is on this machine or the local network; the code checks the address. Hermes' main model is never given the folder or what is made from it. The finished digest is an ordinary note, though: an agent you ask to read it sends it to its own model.
-- **Never in the way** — it has 15 minutes a digest; whatever fails, the digest goes out without it.
+- **What is refused** — an explanation that contains a figure the articles do not give or a dated figure, retells the episode, or is about a different subject from the theme. Each explanation must also pass two checks: every sentence against the articles, then a second opinion from the model's own knowledge. The model may correct it once. A theme without an accepted explanation has no box, and no idea is explained twice in a digest.
+- **Check the articles for anything important** — the model that writes the boxes also checks them, so an error can remain. Each box links its articles.
+- **Private** — only the local text model reads the folder, and only when its server is on this computer or the local network. The code checks the address. The main Hermes model never receives the folder or the explanations. The finished digest is an ordinary note: if you ask an agent to read it, it goes to that agent's model.
+- **Time limit** — explanations get 15 minutes per digest. If they fail, the digest is sent without them.
 
 **The link that opens Obsidian**
 
@@ -430,30 +409,34 @@ scripts/podsearch.py "<show>" "<words>" [--period "this year"] [--all] [--dry-ru
 - **Period** — "this year", "last 3 months", "2026-09", "since 2026-09-01".
 - **How many** — up to 10 queued at once; more are listed, and queued only with `--all`.
 - **The show** — its Apple Podcasts link, YouTube channel, handle or playlist link, or its name or key in the registry; a show on both sources is searched on both, each episode listed once.
-- **Apple** — the feed lists every episode.
+- **Apple** — the search covers the episodes the show's feed lists.
 - **YouTube** — `yt-dlp --flat-playlist` (a 1,650-video channel takes about 15 s) gives English machine-translated titles and no dates, so a show in another language is also read in that language, and each match is looked up for its date (the newest 40 at most).
 
 ### The validation pass
 
-`podverify.py` runs once after every note. Sources decide; the model only reads the evidence it is shown.
+The queue runs `podverify.py` after it has saved a note. After a note made by hand, run it yourself. The model reads only the evidence it is shown, and the skill checks that every verdict cites some of it.
 
 **Calls** (one model session):
 
-1. The people (6.7.1, below): who each one is, then how each name is spelled. Everything after reads the corrected note.
+1. The people: who each one is, then how each name is spelled. Every later step reads the corrected note.
 2. Inventory: work types, clean titles, up to six checkable claims with a search query each.
 3. Verdicts on the other names (organisations and the like) and the works.
 4. Claims verdicts.
 
-A name, person or work an answer leaves out is asked about once more; a name that still could not be checked is listed in the note's verification log.
+If an answer leaves out a name or a work, the model is asked once more. A name that still could not be checked is listed in the note's verification log.
 
 **The people's names (6.7.1, `people_check.py`):** a speech model writes a name as it sounds, so someone quoted once is often misspelled.
 
 - **Who** — every person in the summary, the key themes and the credit of each quote, up to 60 a note, the quoted first. The hosts are left out: the registry spells them. Names in Latin script only.
 - **What the episode says they are** — their job, organisation or field, read from the transcript around the name.
 - **Evidence** — the title and show notes, the names already confirmed for this show, Wikipedia, and a web search for the name with that role; when that settles nothing, one more search for the role with the first name.
-- **Corrected** when the evidence cited spells it differently, that spelling is the commoner one there, it could have been heard as written (nearly the same letters, or the same consonants), and that evidence fits who they are. An occupation alone ("historian") does not identify anyone, unless three sources agree. With one name the same and the other only sharing its first letter, three sources and two words of the role are needed.
-- **Where** — everywhere in the note: guests, summary, themes, quote credits, and the surname on its own, unless someone else in the episode has it or it is also an ordinary word there. Addresses, titles of works and the sources' own titles stay. The publisher's own title stays. The digest reads the transcript with the same corrections.
-- **Not confirmed** — a name no source settles stays as heard and is listed under "Names not confirmed". A little-known person often ends there.
+- **Corrected** when all of these hold:
+  1. the cited evidence spells the name differently, and that spelling is the more common one there;
+  2. the name could have been heard as written: nearly the same letters, or the same consonants;
+  3. the evidence fits who the person is. An occupation alone ("historian") is not enough, unless three sources agree;
+  4. if one name matches and the other shares only its first letter, three sources and two words of the role agree with it.
+- **Where** — the whole note: guests, summary, themes and quote credits. The surname on its own is corrected too, unless someone else in the episode has it or it is an ordinary word there. Web addresses, titles of works and the publisher's own titles stay. The digest uses the same corrections.
+- **Not confirmed** — a name that no source settles stays as heard and is listed under "Names not confirmed". This is common for people who are little known.
 - **Remembered** — confirmed names are kept per show in `people.json` and need no search next time.
 - **One note again** — `podverify.py --names "<note>"` checks only the people's names of a note already verified.
 
@@ -480,15 +463,15 @@ A name, person or work an answer leaves out is asked about once more; a name tha
 
 - **`verify-record.json`** — everything the model saw and decided; a note already verified is skipped.
 - **Wikimedia** — rate-limits by User-Agent, so `PODNOTE_CONTACT` is sent with every call; at most about 65 calls a pass; waits when asked; skips a host that keeps refusing.
-- **Brave searches** — one or two for each person not already known, usually 5 to 25 a note.
-- **Without a Brave key** — names (against the show notes and Wikipedia only), books and quotes are still checked; claims get no web evidence. With a key, every failed search (limit reached, key refused, unreachable) is recorded in `web-search.log` and shown by `podstatus.py`.
-- **The key's name** is the skill's own, because Hermes never hands its own keys to skill scripts.
+- **Brave searches** — one or two for each person not already known, usually 5 to 25 a note for people.
+- **Without a Brave key** — names are checked against the show notes and Wikipedia, and claims against Wikipedia and OpenAlex. Books and quotes are checked as well. With a key, every failed search (limit reached, key refused, unreachable) is recorded in `web-search.log` and shown by `podstatus.py`.
+- **The key has the skill's own name** (`PODNOTE_BRAVE_API_KEY`), because Hermes does not pass its own keys to skill scripts.
 
 ### Several users
 
-One installation can serve the admin (who owns the notes folder, the model server and the settings) and members, for example friends on WhatsApp.
+One installation can serve an admin, who owns the notes folder, the model server and the settings, and members, for example friends on WhatsApp. Sharing with members needs Hermes.
 
-- **Who can take part** — decided by the agent: only people the Hermes gateway lets in (allowlists such as `WHATSAPP_ALLOWED_USERS`, or an approved pairing) reach it, and the skill checks before every message that the recipient would be let in.
+- **Who can take part** — only people the Hermes gateway lets in, through an allowlist such as `WHATSAPP_ALLOWED_USERS` or an approved pairing. The skill checks this again before every message.
 
 | | admin | member |
 | --- | --- | --- |
@@ -502,7 +485,7 @@ One installation can serve the admin (who owns the notes folder, the model serve
 | failures | all | the episodes they asked for |
 | hosts, YouTube links, show language, people | yes | no |
 
-- **Who is asking** — from the session Hermes gives each command (`HERMES_SESSION_PLATFORM`, `HERMES_SESSION_USER_ID`); no session (a shell, a cron job) means the admin. A chat session that does not say who is asking gets nothing done. A `users.json` that cannot be read is never written over. The agent is the trust boundary: members should be people you trust.
+- **Who is asking** — Hermes gives each command the person's session (`HERMES_SESSION_PLATFORM`, `HERMES_SESSION_USER_ID`). A command without a session, from a shell, a cron job or another agent, counts as the admin's. The skill refuses a chat session that does not say who is asking, and never overwrites a `users.json` it cannot read. The scripts enforce the limits with the identity Hermes gives them, so add only people you trust.
 - **People** — kept by name in `PODNOTE_STATE/users.json`; managed with `podusers.py` (`list`, `rename`, `block`, `allow`, `limit`, `identity`) or through the agent. A newcomer becomes a member on their first request, and the admin is told.
 - **Following** — a show is monitored while it has a follower; the admin can subscribe others (`podshows.py follow <show> = <person>, …`), who are told in their own chat.
 - **Delivery** — one message at a time, a few seconds apart on WhatsApp.
@@ -512,15 +495,15 @@ One installation can serve the admin (who owns the notes folder, the model serve
 
 **Where settings are read:**
 
-- **With Hermes** — the `.env` in Hermes's home folder (in Docker `/opt/data/.env`), handed to the cron jobs. From that file the skill itself reads only the lists of people Hermes lets in (`<PLATFORM>_ALLOWED_USERS`). `SKILL.md` declares the keys it needs (`required_environment_variables`), so Hermes reports missing ones.
-- **With any other agent, or none** — one file, copied from `.env.example`, `chmod 600`: `.env` in the skill folder (git-ignored), else `~/.podcast-knowledge/settings.env`, which an update of the skill leaves alone. `PODNOTE_ENV_FILE` names another. `scripts/settings.py` reads it, and a variable already set wins. Its values are not put into the environment, so the programs the skill starts do not inherit its keys from the file; what is already in the environment they do inherit.
+- **With Hermes** — the `.env` in Hermes's home folder (in Docker `/opt/data/.env`), handed to the cron jobs. From that file the skill itself reads only the lists of people Hermes lets in (`<PLATFORM>_ALLOWED_USERS`). `SKILL.md` lists the settings Hermes can ask you for. `scripts/check_setup.py` shows which are still missing.
+- **With any other agent, or none** — one file, copied from `.env.example`, `chmod 600`: `.env` in the skill folder (git-ignored), else `~/.podcast-knowledge/settings.env`, which an update of the skill leaves alone. `PODNOTE_ENV_FILE` names another. A variable already set in the environment wins over the file. Programs the skill starts receive what is in the environment, and do not receive the file's values.
 - **Secrets** (`PODNOTE_SERVER_KEY`, `PODNOTE_API_KEY`, `PODNOTE_BRAVE_API_KEY`) belong only in that file; the state files that name people (`users.json`, `app.sqlite3`) are written with mode 600.
 
 | variable | needed | default | meaning |
 | --- | --- | --- | --- |
 | `PODNOTE_SERVER_URL` | required | — | the model server for speech, and for text unless `PODNOTE_BASE_URL` is set ([Model servers](#model-servers)). Before 6.8: `OMLX_BASE_URL`, which still works |
 | `PODNOTE_SERVER_KEY` | if the server asks | — | its key; for oMLX an API-only sub-key is enough. Before 6.8: `OMLX_SCRIPT_API_KEY`, which still works. `OMLX_API_KEY` is Hermes's own and is never read |
-| `PODNOTE_ROOT` | required | `~/Notes` | the folder notes go under: any local folder (an Obsidian vault works well) |
+| `PODNOTE_ROOT` | recommended | `~/Notes` | the folder notes go under: any local folder (an Obsidian vault works well) |
 | `PODNOTE_CACHE` | recommended | `/var/tmp/podnote` | working folder per episode (transcript, part notes, records) |
 | `PODNOTE_STATE` | recommended | `/var/tmp/podnote-state` | the queue's store, show registry, monitor state, logs, locks and the ASR database |
 | `PODNOTE_VAD_RUNTIME` | optional | `vad-runtime` in `PODNOTE_STATE` (`/var/lib/podnote/vad-runtime` where that exists) | speech-detection venv and readiness record |
@@ -528,7 +511,7 @@ One installation can serve the admin (who owns the notes folder, the model serve
 | `PODNOTE_YTDLP` | for YouTube | — | the yt-dlp program in its own venv |
 | `PODNOTE_MODEL` | recommended | `gemma-4-26B-A4B-it-qat-4bit` | the text model, as its server names it |
 | `PODNOTE_BASE_URL`, `PODNOTE_API_KEY` | optional | — | a separate server or hosted service for all text: notes, source checks, digests |
-| `PODNOTE_DIGEST_MODEL` | optional | — | `hermes`: the themes digest is written by the main model set in Hermes, and by the local one when that fails; unset: by the local one |
+| `PODNOTE_DIGEST_MODEL` | optional | — | `hermes`: the main model set in Hermes writes the themes digest, and your text model takes over if that fails. Unset: your text model writes it |
 | `PODNOTE_OPEN_URL`, `PODNOTE_VAULT` | optional | — | the page that opens Obsidian, and your vault's name: both are needed for a link to the digest's note in the chat |
 | `PODNOTE_BRAVE_API_KEY` | optional | — | web search (Brave Search API) for claim evidence and the names of cited books |
 | `PODNOTE_NOTES_DIR` | optional | `Podcasts` | podcasts folder inside `PODNOTE_ROOT`: one folder per show, plus `Podcasts.base` and `Shows.md` |
@@ -543,7 +526,7 @@ One installation can serve the admin (who owns the notes folder, the model serve
 
 ### Model servers
 
-The work is two standard requests: `POST /v1/audio/transcriptions` for speech, asking for `verbose_json`, and `POST /v1/chat/completions` for text. One server can do both, or use two. Before them the skill looks once at `/v1/models/status`, which only oMLX has (any other server should answer that it is not found), and at `/v1/models` for the speech model's name.
+The skill sends two standard requests: `POST /v1/audio/transcriptions` for speech, which asks for `verbose_json`, and `POST /v1/chat/completions` for text. One server can answer both, or you can use two. First the skill asks for `/v1/models/status`, which only oMLX has, and for `/v1/models` to find the speech model's name.
 
 | setting | what it is |
 | --- | --- |
@@ -551,22 +534,22 @@ The work is two standard requests: `POST /v1/audio/transcriptions` for speech, a
 | `PODNOTE_BASE_URL`, `PODNOTE_API_KEY` | a separate server or hosted service for text: the notes, the source checks and the digests |
 | `PODNOTE_MODEL` | the text model, as that server names it |
 
-The addresses may end in `/v1` or not. Before 6.8 the first pair was `OMLX_BASE_URL` and `OMLX_SCRIPT_API_KEY`; those names still work, as a pair: a key is only ever sent to the address it was set with.
+The addresses may end in `/v1` or not. `OMLX_BASE_URL` and `OMLX_SCRIPT_API_KEY`, the earlier names of the first pair, still work. Set them as a pair: a key is only sent to the address it was set with.
 
 | server | use it for | how far it was tested (January 2027) | settings and limits |
 | --- | --- | --- | --- |
 | [oMLX](https://github.com/jundot/omlx) | speech and text | whole episodes, daily | the reference. `PODNOTE_MODEL` is the model's folder name |
-| [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) | speech and text | single requests to version 1.2.7, with small stand-in models | start it with `--enable-audio`. It takes uploads up to 25 MB, so a long window is sent again as FLAC |
+| [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) | speech and text | single requests to version 1.2.7 | start it with `--enable-audio`. It takes uploads up to 25 MB, so a long window is sent again as FLAC |
 | [mlx-audio](https://github.com/Blaizzy/mlx-audio) | speech | single requests to version 0.6.13 | fetches the speech model by itself. Its server does not pass the names hint to Qwen3-ASR, so the model gets no help spelling names |
-| [Ollama](https://ollama.com) | text | single requests to version 0.40.26 | set `OLLAMA_CONTEXT_LENGTH` to 32000 or more: a shorter context cuts off the themes step. It transcribes only with chat models that hear, which the skill does not use |
+| [Ollama](https://ollama.com) | text | single requests to version 0.40.26 | set `OLLAMA_CONTEXT_LENGTH` to 32000 or more: a shorter context cuts off the themes step. Use it for the text only |
 | [mlx-lm](https://github.com/ml-explore/mlx-lm) | text | single requests to version 0.32.2 | `PODNOTE_MODEL` is the model it was started with |
-| [mlx-serve](https://github.com/ddalcu/mlx-serve) | speech and text | not run: its code and documentation were read, and the tests imitate its answers | needs the Qwen3-ASR model in its folder |
+| [mlx-serve](https://github.com/ddalcu/mlx-serve) | speech and text | not run yet. The automated tests imitate the answers its documentation describes | needs the Qwen3-ASR model in its folder |
 
-The single requests ran on a processor without Apple's GPU, so they show that the server and the skill understand each other, not how fast or how well a model works.
+The single requests ran with small test models on a computer without an Apple GPU. They show that the server and the skill understand each other. They do not show speed or the quality of the notes.
 
-**What only oMLX adds.** It reports which models are loaded and loads and unloads them on request. The skill uses that to keep one model in memory at a time, so the two never compete for it, and to clear up after a stopped run. Any other server loads a model when it is asked and decides itself when to drop it: unless both fit in memory together, give the server a short idle time, so that one is dropped before the other loads.
+**What oMLX adds.** It reports which models are loaded, and loads and unloads them on request. The skill uses this to keep one model in memory at a time and to clear up after a stopped run. Other servers decide themselves when to drop a model. Set a short idle time there, so that the server unloads one model before it loads the other.
 
-**Thinking is switched off,** because it took five times as long for no clear gain. Each server is told in the way it understands (`chat_template_kwargs`, and `reasoning_effort` for a local server other than oMLX). If `check_setup.py --try` says the text model answered with no text, the model thinks regardless: use another.
+**Thinking is switched off,** because it took five times as long without clearly better notes. If `check_setup.py --try` reports that the text model returned no text, the model may be thinking anyway. Check its settings or use another model.
 
 ### The reference models
 
@@ -580,9 +563,9 @@ The recommended minimum is an Apple Silicon Mac with 24 GB of memory. It runs th
 **Why these two** (only one model is loaded at a time; the text model peaks near 19 GB):
 
 - **QAT over the plain 4-bit build** — on a six-episode comparison, about 1–2 garbled words against 6, and more of each episode kept in its themes, for about 30% more time.
-- **Nothing smaller for the text** — the smaller text models tested did not write good enough notes. Against a dense 9B, this mixture of experts is also about five times faster and more reliable at attributing arguments.
-- **Sampling** — Gemma's own defaults (temperature 1.0, top_p 0.95, top_k 64); no presence or frequency penalty, which mangled repeated words; thinking off, which took about five times as long for no clear gain. The comment in `podnote.ask()` records each alternative.
-- **The 1.7B speech model** — leaves the memory to the text model, spells names well when told them, and takes the episode's language.
+- **Choice of text model** — the smaller models tested did not write good enough notes. This mixture of experts is also about five times faster than a dense 9B model, and more reliable at attributing arguments.
+- **Sampling** — Gemma's own defaults (temperature 1.0, top_p 0.95, top_k 64). Presence and frequency penalties distorted repeated words, so neither is used. The comment in `podnote.ask()` records each alternative.
+- **Choice of speech model** — it leaves memory for the text model, spells names well when told them, and accepts the episode's language.
 
 ### Speech models (ASR profiles)
 
@@ -590,7 +573,7 @@ Which speech model transcribes an episode is chosen per spoken language, and a s
 for all its languages or only one. `references/current/asr-profiles-v1.json` holds:
 
 - **models** — what each model can do: its languages, whether it is told the language by name (`English`) or by code (`en`), whether it takes a names hint, whether it gives word times.
-- **profiles** — a model and how it is asked. `qwen` (the default) is Qwen3-ASR with the names hint, as before profiles; `cohere` is Cohere Transcribe 2 (`cohere-transcribe-2.0-8bit`), which takes no hint and needs the language as a code.
+- **profiles** — a model and how it is asked. `qwen` (the default) is Qwen3-ASR with the names hint; `cohere` is Cohere Transcribe 2 (`cohere-transcribe-2.0-8bit`), which takes no hint and needs the language as a code.
 - **defaults** — the profile for every language (`global`), and per language (`languages`).
 
 **Who decides, in order:** the show's setting for the episode's language, the show's setting for every
@@ -613,9 +596,9 @@ on some shows and worse on others.
 
 ## How it works
 
-### Why it is shaped like this
+### Design choices
 
-A small local model reads 2,000 words carefully and 30,000 words badly, so every model call is kept small and Python does everything a model does not need to.
+A text model reads short passages more reliably than long ones. The skill therefore keeps every model call small, and Python does every step that needs no model.
 
 | design choice | reason |
 | --- | --- |
@@ -623,8 +606,8 @@ A small local model reads 2,000 words carefully and 30,000 words badly, so every
 | the note built from the part notes alone: two short calls write the themes, then the summary | each call stays small enough to read carefully |
 | any failed call means no note, and the old one stays | a partial note counts as a failure |
 | references assembled by Python from the parts' tagged works and quotes, de-duplicated, in episode order | bookkeeping needs no model; titles from transcription are cleaned later by the validation pass |
-| no truth judgements, queue or semantic validators in the note run; one process exits 0 or 1; checks are mechanical (stopped naturally, has text, right language) | checking claims needs external sources, so it lives in the validation pass; feeding episodes lives in the queue and the monitor |
-| one repeated call only: an answer that slipped into another language | the one mechanical check a retry can fix |
+| the note run makes no judgement on truth and only checks the form of each answer: it is complete, has text and is in the right language | checking claims needs outside sources, so it is a separate validation pass |
+| only one kind of answer is asked for again, up to twice: one in the wrong language | the one mechanical check a retry can fix |
 | one episode record (`sources.episode`) from every connector | the queue, monitor, search and twin rules work with it; a third source still also touches the registry, the monitor and search |
 
 ### Who said what
@@ -636,6 +619,66 @@ Automatic transcription has no speaker labels, so attribution comes from the tex
 - **Themes call** — keeps attributions exactly as the part notes give them.
 - **Summary** — the hosts who appear in the notes (all of a show's hosts if the notes name none), then the guests from the description.
 - **Measured** — on a six-episode test, 17 attributions checked against the transcripts: 12 right, 2 wrong, 3 left unattributed. The errors sit in fast exchanges text alone cannot resolve.
+
+### Names sent to the speech model
+
+- **What is sent** — each speech window carries the episode's names and nothing else, separated by spaces (`Maya Lindqvist Daniel Okafor Ruth Calder`):
+  - the hosts (registry, `names.txt` or the feed), when they look like people: a show or publisher is not a host;
+  - people the episode's own credits name;
+  - guests and organisations the show notes name, when the title names them too or the notes do twice;
+  - last, the show's short name, when it has at most three words. This is the title before any tagline: "Starlight" for "Starlight: Two Astronomers on the News". A longer name is not sent, because a host often says it first ("Welcome to …") and the check for read-back names would mistake it for the context.
+- **Left out** — labels, the episode title, a long show title or its tagline, the description, links, sponsor copy, chapter headings and a capitalised phrase named once. With no reliable name and no short show name, the window is sent without context.
+- **Why names only** — speech models tend to read a longer context back into the transcript. In tests with the show, hosts, title and description, this happened in about a quarter of windows.
+- **Effect** — it can fix a rare name's spelling ("Maia" → "Maya"). It can also change a name that was right: a comparison of 10 windows found a few spellings fixed, one made worse, and most text the same as without context.
+- **Read back** — a window whose answer opens with the names word for word, has too few words for its length, or mostly repeats the context is transcribed once more without context.
+- **Limits:**
+  - a names list read out mid-speech, or a context of one name, cannot be told from speech naming those people, and is kept;
+  - an answer looping over the names in another order is caught only when it is also too short;
+  - another proper name the notes stress (a place, a product, a book) can be included.
+- **Record** — each accepted window keeps `asr_hint`: `sent`, `dropped: <why>`, `none` (no reliable name) or `not sent: <why>` (the ASR profile's model takes no hint), followed by `; looped: cut into N pieces` or `; short (<why>): cut into N pieces` when the window had to be cut (below), and `; N still short` when some pieces were still short at the smallest size. Records from before 6.6 say `used` for `sent`, and from before 6.1 can also hold `used (shorter hint)`.
+
+### Vocabulary check
+
+- **What it is** — a check of how the transcript spells the names the episode is likely to mention. It runs after transcription and again just before the note is written. It never changes the transcript, and a failed check never stops an episode. It works with every speech model and matters most for one that takes no names hint.
+- **Glossary** — the names sent to the speech model, plus weaker candidates that are only looked for, because a wrong one would mislead the model. Weaker candidates are names the show notes give once, and capitalised words in the title ("Malacca") when the capital is not just title style. Approved spellings come from `names.txt` and the show's registry. They are reported only when the transcript has the right spelling or the known wrong one.
+- **Each name is** `matched` (as spelled; a person by full name or surname), `suspect` (something close in spelling and sound: "Ruth Kalder" for Ruth Calder, "malaria" for Malacca), `matched, with suspects`, `conflict` (a word close to two names) or `not_observed` (perhaps never said: not proof of a dropped word). A surname alone counts only when capitalised, and another form of the same word ("India", "Indian", "Jews", "Jewish") never counts.
+- **Fixed** — the check corrects a copy of the transcript, and the note is written from that copy. The transcript on disk never changes.
+  - **Approved spellings**, in any language written with spaces between words: the known wrong spelling in `names.txt` or the show's name fixes is replaced as written ("We'll" is not "well"). A rule that only adds an accent, an apostrophe or a hyphen ("Zoe => Zoë") applies to the finished note only.
+  - **Likely misspellings**, in English only, because names change form with grammar elsewhere: a person's full name or a show name of two or more words, when all of these hold:
+    - every word is capitalised, and there are as many words as in the name;
+    - at least one word other than "The", "of" and the like matches exactly, and every other word is close in spelling and sound, or very close in spelling ("Ruth Kalder" → Ruth Calder; "Ruth Carter" sounds different and is left alone);
+    - the episode never spells the name correctly, because two spellings may be two people.
+  - **Around the name**, quotation marks and a possessive are kept as said, unless an approved rule includes the possessive.
+- **Suggested to the text model instead of fixed:** a one-word name or a surname alone; a word close to two names; a word where two fixes overlap with different results; a run across punctuation, or joined by a hyphen or slash ("Kalder-Smith"), or with a digit attached; a plural ("the Kalders").
+- **Left alone:** a shortened first name ("Josh" for Joshua); another form of the same word, even under an approved rule ("Jewish", "Jews"); a word in a web or mail address; text spelled as another listed name; a name the notes give once, unless it looks like a person's.
+- **Kept with the note** — the corrected copy is saved as `asr/transcript-note-<fingerprint>.json` just before the note is written, and the note's record names it (`transcript_sha256`). The validation pass and the digest read quotes from this copy. Copies for earlier notes are removed afterwards. Host self-introductions always come from the original transcript.
+- **If something fails** — when the copy cannot be saved, the note is not written. When a re-make fails before its note is written, the existing note, its copy and its record stay, and the record gains only the failure. In the rare case that the note is written but its record is not, the validation pass reads the previous copy until the next successful run.
+- **Your own rules** — `names.txt` and the show's name fixes are also applied to the finished note, always. They are your rules, so they apply even where the check did not change the transcript.
+- **Suggestions** — every other suspect goes to the text model with the part of the transcript it occurs in, up to eight per part, the most frequent first. For example: "“malaria” may be Malacca. Write the name only where the passage is about it; otherwise keep the word as it is." The model decides from the sentence. A suspect is not suggested when it is in a web address, is a listed name spelled correctly, or runs across two parts.
+- **Where** — each suspect is listed with its window, the window's start and end, and a few words around it. A finer time is not available: the supported speech models do not say when a word was spoken.
+- **Record** — `asr/vocab-check-v1.json` holds the latest check: each name with its source, status, count and places, the proposed fixes and the suggestions. One summary line goes into the episode's log. `python3 scripts/vocab_check.py <job folder>` prints the record for a person. The published note may have used an earlier check; its kept copy is the reference. An episode transcribed before 6.7 is checked the next time it passes the transcription step.
+
+### Repetition loops
+
+- **What happens** — Qwen3-ASR can get stuck and write one word or one paragraph over and over (a 15-minute window came back as 8,000 words of "no no no"; others looped a paragraph from the middle on). The answer spans the whole window, so the coverage check accepts it.
+- **The check** — every answer, with or without a context, is measured: the share of its words inside six-word passages that occur five or more times. At 10% or more it is a loop. Over 845 saved windows the 11 looped ones measured 62% to 100% and no other more than 2%; a stutter, a chorus or a catchphrase stays far below.
+- **The remedy** — the same audio loops the same way, so asking again does not help. A looping answer with a context is asked for again without it, as for a read-back. One that loops without it is cut in two at the pause nearest the middle, so no word is cut, and each half is transcribed alone; a half that loops is cut again, and so on down to pieces of about 30 seconds (a 69-second stretch looped where both of its halves did not). The pieces become one answer for the window.
+- **Failure** — a stretch under a minute that still loops stops the episode with `the speech model keeps looping on N seconds of audio, at T s in the window, even cut into pieces`; no looped text is kept.
+
+### Answers that are too short
+
+- **What happens** — a speech model can return one sentence for a quarter of an hour of talk (a 14-minute window came back as 14 words). The coverage check cannot see this when one segment spans the window.
+- **The check** — the skill compares the words in every answer with the amount of speech that speech detection (VAD) found in the audio. Music and silence do not count. Fewer than 40 words per minute of speech is too short. Audio with less than half a minute of speech is not judged. In scripts without spaces (Chinese, Japanese, Thai…) two characters count as one word. Among more than 950 saved windows the slowest had 91 words per minute, and most had 150 to 220.
+- **The remedy** — the window is asked for again without the names. If the answer is still short, the window is cut in two at the pause nearest the middle, and each half is asked for alone. A half that is still short is cut again, down to the same limits as for a loop. A piece with no speech is not sent.
+- **When cutting does not help** — the short answer is kept whole if the window is too small to cut, a piece fails, or the pieces together are worse. The record gives the reason (`short (<why>): <reason>, kept whole`). A short answer alone never stops an episode.
+- **Still short** — a piece still short at the smallest size is kept as answered and counted in the window's record (`; N still short`) and logged.
+
+### Saved model answers
+
+- **Per job and model** — every model output is kept under `<job>/podnote/<model>/`; a `--job-dir` run with the same model and unchanged inputs uses them again.
+- **Redo one call** — delete its file; **redo all** — delete the directory.
+- **Stale inputs** — the cache records what it was made from (`inputs.sha256`) and is set aside after a new transcript or a prompt change.
+- **Retranscribe** — `--retranscribe` moves `asr/` and `podnote/` into `previous-<time>/`, so no transcript is lost; a transcription begun in one language is not resumed in another.
 
 ### Sources
 
@@ -658,14 +701,14 @@ Automatic transcription has no speaker labels, so attribution comes from the tex
   - every range checked (status, `Content-Range`, running size), and the finished file against the stream's exact size;
   - a redirect followed only when it is the same stream (https, another `*.googlevideo.com` server, the same `/videoplayback` path, video id, format, size and type);
   - anything else refused; the stream link is resolved again once, then the episode is retried later.
-- **Own transcript** — speech recognition told the episode's names, which spells them right more often than YouTube's captions.
-- **Keeping current** — the weekly `yt-dlp-update` job upgrades yt-dlp, then resolves a fixed public video and downloads its audio; a failing version is rolled back and the old one retested. A pass says YouTube works today.
+- **Own transcript** — the skill transcribes the audio itself and does not use YouTube's captions, so the speech model can be told the episode's names.
+- **Keeping current** — the weekly `yt-dlp-update` job upgrades yt-dlp, then resolves a fixed public video and downloads its audio; a failing version is rolled back and the old one retested. A successful test shows that yt-dlp could fetch the test video at that time.
 - **Errors** — retried later: a bot check, a premiere not started, a yt-dlp needing an update, an unreachable YouTube. Fails at once: private, removed, members-only, age-restricted.
 
 #### One podcast, several sources
 
 - **One registry entry, one or more sources** — its Apple feed and its YouTube channel. A channel is added with `podshows.py link <show> = <channel or playlist link>`, or automatically when the show's Wikidata item names it (P2397).
-- **The whole channel** — its podcast playlist, Videos tab and Streams tab (where many channels put recorded live episodes). Every video belongs to the podcast: there is no reliable way to tell an episode from a special.
+- **The whole channel** — its podcast playlist, Videos tab and Streams tab, where many channels put recorded live episodes. Every video counts as an episode, because the skill cannot reliably tell an episode from a special.
 - **Length rule** — on every source, anything under five minutes is a trailer or clip and passed over.
 - **Priorities** — Apple first by default; `podshows.py priority <show> = youtube, apple` changes it. A lower-priority copy waits (`PODNOTE_SOURCE_WAIT_HOURS`, 12 hours) for the higher-priority one; if it does not turn up, the waiting copy is made, so an episode only on YouTube is made too.
 - **A show only on YouTube** — `podshows.py follow <channel link>`, keyed `yt:<channel id>`.
@@ -685,7 +728,7 @@ Every episode is processed in one stated language, recorded as `language` on the
 
 | stage | what the language does |
 | --- | --- |
-| speech recognition | named on every window, in the form the profile's model takes: told the wrong language, Qwen3-ASR translates rather than transcribes |
+| speech recognition | given with every window when the speech model supports it, in the form that model takes. Told the wrong language, Qwen3-ASR translates instead of transcribing |
 | part notes, themes, summary | named in every prompt, in a system message, and again after the transcript; the note is written in it, quotes keep the words spoken |
 | answers that slip | asked for again, up to twice; one cached from an earlier run is redone |
 | output limits | raised 1.7× for other languages, whose words take more tokens |
@@ -695,7 +738,7 @@ Every episode is processed in one stated language, recorded as `language` on the
 
 - **Prompt only** — Gemma slipped into English on 6 of 43 sections.
 - **Re-test of those sections** — the plain prompt slipped on 3 of 12 answers; the reinforced one (system message plus a reminder after the text) on none.
-- **Validation pass** — told the language but not asked to write in it, it wrote 8 of 9 claims in English; it is now asked to.
+- **Validation pass** — it wrote 8 of 9 claims in English when it was only told the language, so the prompt also asks for the answer in that language.
 
 **Who decides, in order:**
 
@@ -720,7 +763,7 @@ Every episode is processed in one stated language, recorded as `language` on the
 
 ## Architecture
 
-The moving parts, and how one episode travels through them.
+The parts of the skill, and how one episode moves through them.
 
 ### The pieces
 
@@ -764,7 +807,7 @@ flowchart TB
 | an agent | takes what you ask and runs the scripts; [Hermes](https://hermes-agent.nousresearch.com) also runs the scheduled jobs and sends the messages to chat apps | optional |
 | web services | evidence for the validation pass | Wikipedia, Wikidata, Open Library, OpenAlex: no key; Brave Search: optional key |
 
-- **Placement** — the pieces can share one machine or be spread across a network: the agent and scripts on an always-on computer, the model server on a machine with a capable GPU or unified memory, the notes folder synced to your devices.
+- **Placement** — the pieces can share one machine or be spread across a network: the agent and scripts on an always-on computer, the model server on the Mac, the notes folder synced to your devices.
 - **No GPU for the scripts** — they download audio, cut it and move text.
 - **No agent needed** — the scripts run the same from a shell or any scheduler.
 
@@ -884,6 +927,7 @@ erDiagram
 | --- | --- |
 | `title`, `folder`, `country`, `publisher`, `feed_url` | what the show is, and its folder in the notes |
 | `language` | its confirmed language (an ISO 639 code); unset means English unless an episode says otherwise |
+| `asr` | the speech model profile chosen for the show, for every language or for single ones; unset means the default |
 | `sources` | its sources, one or more (below), each with a priority |
 | `youtube_checked` | when Wikidata was last asked for a channel |
 | `wikidata`, `wikidata_presenters` | its Wikidata item and the presenters listed there |
@@ -1020,10 +1064,9 @@ model: gemma-4-26B-A4B-it-qat-4bit        # the model of the latest pass
 created: "2026-08-24T05:12:09"             # quoted UTC; set once, kept when the note is re-made
 updated: "2026-10-08T17:02:41"             # every change, including the validation pass
 tags: [science, history]                   # up to five subjects, only from the folder's tag list
-show / episode / published (UTC, only when it differs from created) / hosts / guests / publisher
-source_url / apple_episode_id or youtube_video_id / language / duration   # duration in seconds
 ```
 
+- **About the episode:** `show`, `episode`, `hosts`, `guests`, `publisher`, `source_url`, `language` and `duration` (in seconds), and `apple_episode_id` or `youtube_video_id`. `published` is in UTC and given only when it differs from `created`.
 - **Any local folder** works; in an Obsidian vault the notes, the generated `Podcasts.base` (a table of every episode) and `Shows.md` open as they are.
 
 **The check before every write** (a failing note is not written; the reasons go to `note-record.json`):
@@ -1080,12 +1123,13 @@ python3 -m pytest -q tests
 **Limitations:**
 
 - **Attribution** — no speaker diarization, so fast exchanges are a best guess (see [Who said what](#who-said-what)).
-- **Transcribed names and quotes** — before the note, the vocabulary check fixes misspelled names it is confident of (a heuristic: rarely, a different person with a name close to a listed one and never spelled right can be changed to the listed name); the validation pass corrects what external sources confirm; the rest stays as transcribed. The raw transcript keeps what the speech model wrote.
+- **Names** — the vocabulary check corrects misspelled names when it is confident. In rare cases it can change a different person's name to a listed name it resembles. The validation pass corrects what outside sources confirm.
+- **Quotes** — they stay as transcribed, and the speech model can mishear.
 - **Coverage** — the finished note keeps about 80% of the subjects the part notes record; minor tangents drop out.
-- **Inverted claims** — the text model occasionally inverts one (X opposing something they proposed). The note has no timestamps; the part notes in the job folder show roughly where each point came from. Treat the note as a reading aid rather than a record.
+- **Reversed claims** — in rare cases the text model reverses a claim, so that a person appears to oppose something they proposed. The note has no timestamps. The part notes in the job folder show roughly where each point came from.
 - **Cross-source match** — a heuristic; `--force` overrides it.
 - **YouTube** — can change at any time; the weekly yt-dlp update narrows the gap but cannot close it, and heavy use from one address could meet more bot checks.
-- **Models after a crash** — the speech model stays loaded between windows and a finished synthesis session unloads every model; if a run crashes between the two, the queue unloads what it left (`model_arbiter.reconcile()`), but a crashed run started by hand needs that call by hand.
+- **oMLX after a crash** — the speech model stays loaded between windows and a finished synthesis session unloads every model; if a run crashes between the two, the queue unloads what it left (`model_arbiter.reconcile()`), but a crashed run started by hand needs that call by hand.
 - **Network guard** — addresses from feeds and redirects must be public; anything on the home network (loopback, private, link-local) is refused.
 
 **Network and disk, per episode, roughly:**
@@ -1094,8 +1138,8 @@ python3 -m pytest -q tests
 | --- | --- |
 | Apple and the feed | 2–6 lookups and the RSS feed (cached per show); the audio once (50–150 MB, deleted after transcription); the monitor makes 4 lookups for a show only while it has a new or pending episode |
 | YouTube | 1–2 yt-dlp resolves; the audio once in 10 MB ranges (about 1 MB a minute); monitoring lists each channel's playlist, Videos and Streams once a check and resolves only new videos |
-| model server | one ASR call per window (about 15 minutes of audio), then one call per transcript part, themes, summary and tags; then the validation pass: three calls, plus one per cited book and one per disputed claim |
-| Brave Search | about 4 queries for claims and 2–3 for books, at most one a second (optional) |
+| model server | one ASR call per window (about 15 minutes of audio), then one call per transcript part, themes, summary and tags; then the validation pass, whose number of calls depends on the people, works and claims in the note |
+| Brave Search (optional) | about 4 queries for claims and 2–3 for books, plus one or two for each person not already known; at most one a second |
 | Wikipedia, Wikidata | at most about 65 calls per validation pass, with a contact address in the User-Agent |
 | Open Library, OpenAlex | a few calls per cited book or paper |
 | disk | while transcribing, the audio and its windows (a few hundred MB); afterwards about 0.5–1 MB of text per episode, kept `PODNOTE_KEEP_DAYS` days |
@@ -1105,14 +1149,14 @@ python3 -m pytest -q tests
 | symptom | likely cause | what to do |
 | --- | --- | --- |
 | `STOPPED: … not indexed yet` | Apple has not listed the episode yet | nothing: the queue retries at 1, 3, 6 and 12 hours |
-| `STOPPED: model server unreachable …` | the model server is down or asleep, or `OMLX_BASE_URL` is wrong | start the server; the queue retries |
+| `STOPPED: model server unreachable …` | the model server is down or asleep, or `PODNOTE_SERVER_URL` is wrong | start the server; the queue retries |
 | `STOPPED: YouTube's bot check refused …` / `yt-dlp … needs an update` | YouTube changed or is limiting requests | the queue retries; `scripts/ytdlp_update.py` brings yt-dlp up to date |
 | `Not queued: YouTube links are switched off here …` | `PODNOTE_YTDLP` unset or wrong | install yt-dlp (see [YouTube](#youtube)) and set it |
 | `Not queued yet: this episode looks <language> …` | the language is not clear enough to guess | send the link again with the language |
 | `Already in the library; not queued (from another source …)` | the episode was made from the other source | nothing, or `podqueue.py add <link> --force` if they are different episodes |
 | `STOPPED: the transcript was made in <language>, not …` | the language changed after transcription began | `podnote.py <url> --retranscribe --language <language>` |
 | `STOPPED: audio download: …; try again later` | the audio server failed or cut the connection | nothing: the queue retries |
-| a model stays loaded after a crash | a run died between the ASR and text sessions | the queue unloads it; by hand: `model_arbiter.reconcile()` |
+| a model stays loaded in oMLX after a crash | a run died between the ASR and text sessions | the queue unloads it; by hand: `model_arbiter.reconcile()` |
 | `VAD runtime readiness/hash validation failed` | an update changed the VAD script, model or policy | `python3 scripts/setup_vad.py` |
 | `STOPPED: note incomplete: …` | a model call was cut off or failed | run again: finished parts are cached, and the old note stays meanwhile |
 | `STOPPED: note fails the metadata check: …` | the notes folder's standard rejects a property | see the listed codes in `notecheck.py` or your `_meta` validator |
@@ -1163,7 +1207,7 @@ scripts/omlx_request.py         one ASR window -> /v1/audio/transcriptions (run 
 scripts/asr_profiles.py         which speech model an episode gets (per language and show), and how it is asked
 scripts/vocab_check.py          the vocabulary check of a finished transcript, and its name fixes
 scripts/contracts.py            JSON schema validation for the ordered transcript
-scripts/settings.py             one setting: the environment first, then .env
+scripts/settings.py             one setting: the environment first, then the settings file
 scripts/check_setup.py          what is ready for the first note and what is missing
 scripts/setup_vad.py            builds the speech-detection runtime and its readiness record
 hermes/                         the Hermes cron wrappers (copy to ~/.hermes/scripts/; --check for a dry start)
@@ -1172,6 +1216,6 @@ assets/silero-vad/              the bundled Silero VAD model (MIT)
 requirements*.txt               packages: scripts, speech-detection venv, tests
 tests/                          the test suite (invented data; no model server needed)
 .github/workflows/tests.yml     runs the tests on every push
-docs/images/                    the example note, rendered (light and dark)
+docs/images/                    the pictures in the README (light and dark)
 ```
 

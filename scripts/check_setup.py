@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check_setup — what is ready for the first note and what is missing. Changes nothing; never prints a key.
+"""check_setup — what is ready for the first note and what is missing. Changes none of your files; never prints a key.
 
     python3 scripts/check_setup.py          look: programs, folders, the model server and its models
     python3 scripts/check_setup.py --try    also ask the speech model and the text model for something tiny
@@ -58,10 +58,10 @@ def servers() -> list[tuple[str, str]]:
         return [("MISSING", f"speech server: {error}")]
     except requests.HTTPError as error:
         refused = error.response is not None and error.response.status_code in (401, 403)
-        return [("MISSING", "speech server: it refuses the key in PODNOTE_SERVER_KEY" if refused
-                 else f"speech server: it answers with an error ({error.response.status_code})")]
+        return [("MISSING", "speech server: it refused the request. Check PODNOTE_SERVER_KEY" if refused
+                 else f"speech server: it answered with HTTP {error.response.status_code}")]
     except (requests.RequestException, KeyError, TypeError) as error:
-        return [("MISSING", f"speech server: no answer at {omlx_client.config()['base_url']} ({type(error).__name__})")]
+        return [("MISSING", f"speech server: no usable answer from {omlx_client.config()['base_url']} ({type(error).__name__}). Is it running?")]
     if managed:
         found = [("OK", "speech server: oMLX, which loads and unloads the models for the skill")]
         if speech not in kinds:
@@ -120,7 +120,7 @@ def tries() -> list[tuple[str, str]]:
         with model_arbiter.local_model_session("check-setup", "check_setup", state_root=state, model=podnote.MODEL) as config:
             text, _ = podnote.ask(config["base_url"], omlx_client.headers(config), "Answer with one word: ready.", 60)
         found.append(("OK", f"tried the text model: {podnote.MODEL}") if text else
-                     ("MISSING", "the text model answered with no text (does it think first? See docs/MANUAL.md, Model servers)"))
+                     ("MISSING", "the text model returned no text. It may be thinking first: see docs/MANUAL.md, Model servers"))
     except Exception as error:  # noqa: BLE001 - reported
         found.append(("MISSING", f"the text model did not answer: {reason(error)}"))
     return found
@@ -144,15 +144,15 @@ def checks() -> list[tuple[str, str]]:
         found += servers()
     ytdlp = settings.get("PODNOTE_YTDLP").strip()
     found.append(("OK", "YouTube: yt-dlp") if ytdlp and Path(ytdlp).is_file() and os.access(ytdlp, os.X_OK) else
-                 ("MISSING", f"YouTube: PODNOTE_YTDLP names no program ({ytdlp})") if ytdlp else ("OFF", "YouTube: PODNOTE_YTDLP is not set"))
+                 ("MISSING", f"YouTube: yt-dlp was not found at {ytdlp}. Check PODNOTE_YTDLP") if ytdlp else ("OFF", "YouTube: PODNOTE_YTDLP is not set"))
     found.append(("NOT TRIED", "web search: the key in PODNOTE_BRAVE_API_KEY") if settings.get("PODNOTE_BRAVE_API_KEY").strip() else
-                 ("OFF", "web search: PODNOTE_BRAVE_API_KEY is not set, so fewer claims are checked"))
+                 ("OFF", "web search: PODNOTE_BRAVE_API_KEY is not set, so there is less evidence for the checks"))
     return found
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--try", action="store_true", dest="asking", help="also send each model one tiny request")
+    parser.add_argument("--try", action="store_true", dest="asking", help="also send each model a short request")
     args = parser.parse_args()
     found = checks()
     needed = lambda: [words for state, words in found if state == "MISSING" and not words.startswith(OPTIONAL)]  # noqa: E731
@@ -166,9 +166,9 @@ def main() -> int:
             if words.startswith(OPTIONAL) == wanted:
                 print(f"  {state:10}{words}")
     if missing:
-        print(f"\n{len(missing)} missing. docs/MANUAL.md, Installation, says how to add each.")
+        print(f"\n{len(missing)} missing. docs/MANUAL.md, Installation, explains how to add what is missing.")
         return 1
-    print("\nReady for the first note." + ("" if args.asking else " To be sure of the models: check_setup.py --try"))
+    print("\nReady for the first note." if args.asking else "\nNothing needed is missing. Next, test the models: check_setup.py --try")
     return 0
 
 

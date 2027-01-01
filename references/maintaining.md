@@ -1,25 +1,18 @@
 # Maintaining an installation
 
-For the agent, when the user asks about a failure, the queue's state or a change to the skill itself. Admin only. `<python>` and `<skill-dir>` are as in `SKILL.md`.
+Procedures for the agent when the admin asks about a failure, the state of the queue or a change to the skill. The queue job is named `podcast-queue` and the monitor job `podcast-monitor`, as in the Hermes set-up; with another scheduler, use the names given there. `<python>` and `<skill-dir>` are as in `SKILL.md`.
 
 ## Reviews and comparisons
 
 For a read-only review of a proposed ingestion-source extension, follow
 `references/pipeline-extension-review.md`. Do not install dependencies, alter configuration, or run a live
-media download during review unless the user explicitly authorizes implementation or a smoke test.
+media download during review unless the user explicitly authorises implementation or a smoke test.
 
 For a requested comparison of text models, follow `references/model-comparison.md`: reuse an existing
 transcript when available; for a genuinely new episode, transcribe once and give every model that same
 transcript. Isolate notes and registry, share the model arbiter, and judge complete note production separately
 from short-passage quality. A diagnostic prompt variant is a benchmark experiment, not a retry of a production
 episode.
-
-Match the language of the current request in benchmark reviews and other prose replies; do not carry over
-a language requested for a different task. When turning a private benchmark into a public post,
-remove episode/show identities, topic-specific claims and private workflow paths; compare model
-quality in generic terms and disclose comparable synthesis-only timings, not a full run that
-includes acquisition/ASR against a model-only run. For a bare episode link, still return exactly
-the queue line.
 
 ## Why an episode failed
 
@@ -55,7 +48,7 @@ the queue line.
   implementation with the *installed script the scheduled wrapper invokes*. A previously merged
   fix can still be absent at runtime; distinguish deployment drift from an unfixed design fault
   before proposing another patch. Verify both source and tests in the installed copy after any
-  authorized deployment, not only repository CI.
+  authorised deployment, not only repository CI.
 - When fixing monitor discovery, use the shared Apple lookup (`podfetch.apple_episode_hints`) and the resolver's episode
   identity logic rather than duplicating a GUID-only matcher: exact GUID, then enclosure URL,
   then corroborated title/date/duration with ambiguity rejection and one-to-one mapping. A
@@ -75,7 +68,7 @@ the queue line.
 Pausing, resuming and stopping the queue, and the model changes below, are the admin's: for a member, say
 that the admin looks after it.
 
-1. List scheduled jobs and pause **only** the `podcast-queue` job first; a pause prevents new ticks but does not terminate an already running script. Leave `podcast-monitor` alone unless the user also asks to stop discovery: monitoring may still append new links, but the paused queue will not process them.
+1. Find the scheduled job that runs `podqueue.py run` and pause **only** that job first. A pause prevents new runs but does not stop a script that is already running. Leave `podcast-monitor` alone unless the user also asks to stop discovery: monitoring may still append new links, but the paused queue will not process them.
 2. Inspect the exact `podqueue.py run` process and its `podnote.py`/`podverify.py` descendants (PID, PPID and process group). Stop the identified parent and its owned child process group with SIGTERM; wait for exit, using SIGKILL only for surviving owned processes. Never use `pkill` or target unrelated model clients. Stopping the parent first prevents the interrupted child from being recorded as an ordinary failed attempt.
 3. Read back the cron's paused state, surviving podcast PIDs, queue entries, model status and arbiter lease. Preserve the queue and its retry metadata. If interruption leaves a model or lease, reconcile **only after** all participating processes have exited and the shared lock is free; an asynchronous unload may finish after the child exits, so recheck status before retrying a timed-out cleanup rather than deleting a lock/lease file. Report that pause stops processing, not discovery.
 
@@ -90,13 +83,13 @@ disturbing a running episode; a started worker is not a finished episode.
 
 1. Before recommending a load/unload change, inspect the installed `scripts/model_arbiter.py` (`_switch_exact`, `local_model_session`, `asr_model_session`, `reconcile`), its callers in `podnote.py`, `podverify.py` and `podqueue.py`, and the live authenticated `/admin/api/global-settings` and `/v1/models/status`. Distinguish the server's request-concurrency limit from its loaded-model or memory policy: one concurrent request does not mean one resident model.
 2. Trace ASR windows → note synthesis → verification → next episode. Identify which transitions reuse the same model and which must switch; the shared arbiter lock serializes *participating* clients and `_switch_exact` unloads other models before loading the requested one. Do not assume unrelated oMLX clients hold that lock or that oMLX itself unloads a prior model on every new request.
-3. If asked to retain models between stages, distinguish *one resident model at most* from merely limiting concurrent requests: retain only the verified requested model on normal text-session exit, clear the lease, and unload any different resident model with status confirmation **before** loading the next one under the shared lock. Preserve timeout/crash recovery and test same-model reuse, text-to-ASR switching, async unload confirmation, interrupted sessions and reconciliation. Report idle-memory cost; do not promise that retention solves a separate generation error without reproducing its cause. Do not implement a proposed lifecycle change after the user withdraws it.
+3. If asked to retain models between stages, distinguish *one resident model at most* from merely limiting concurrent requests: retain only the verified requested model on normal text-session exit, clear the lease, and unload any different resident model with status confirmation **before** loading the next one under the shared lock. Preserve timeout/crash recovery and test same-model reuse, text-to-ASR switching, async unload confirmation, interrupted sessions and reconciliation. Report idle-memory cost; do not promise that retention solves a separate generation error without reproducing its cause.
 
 ## What stays out of podnote
 
 Do not reintroduce inside podnote: claim extraction, fact-checking, semantic validators, or model
-repair calls. The one repeat call it makes is deliberate: an answer in another language than the
-note's is asked for again (`LANGUAGE_RETRIES`); keep it. Queueing, show monitoring and the validation pass live outside podnote's single run.
+repair calls. The one repeated call is deliberate: an answer in the wrong language is asked for again,
+up to `LANGUAGE_RETRIES` times. Keep it. Queueing, show monitoring and the validation pass live outside podnote's single run.
 The one check inside it is the note check, run before every write: the notes folder's own metadata
 validator if it has one (`_meta/tools/metadata_contract.py`), else the skill's basic check
 (`scripts/notecheck.py`); a note it rejects is not written.
