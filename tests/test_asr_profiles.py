@@ -335,6 +335,7 @@ def test_the_request_form(tmp_path, monkeypatch, extra, expected):
 
     audio = tmp_path / "window.wav"
     audio.write_bytes(b"RIFF")
+    monkeypatch.setattr(omlx_request.omlx_client, "managed", lambda config: True)
     monkeypatch.setattr(omlx_request.omlx_client, "config", lambda base, model: {
         "base_url": "http://127.0.0.1:8000", "model": model, "api_key": "k"})
     monkeypatch.setattr(omlx_request.requests, "post", post)

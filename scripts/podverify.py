@@ -33,7 +33,6 @@ import difflib
 import hashlib
 import html
 import json
-import os
 import re
 import sys
 import time
@@ -164,7 +163,7 @@ _LAST_BRAVE = [0.0]
 def brave_key() -> str:
     """The skill's own Brave Search API key, from the environment (Hermes never passes its own
     BRAVE_SEARCH_API_KEY to skill scripts)."""
-    return os.environ.get("PODNOTE_BRAVE_API_KEY", "").strip()
+    return settings.get("PODNOTE_BRAVE_API_KEY", "").strip()
 
 
 WEB_LOG = "web-search.log"        # PODNOTE_STATE: one line per failed search, "<UTC time>\t<kind>"

@@ -11,7 +11,6 @@ says YouTube works today, no more: a later YouTube change can still break it bef
 """
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import tempfile
@@ -52,7 +51,7 @@ def smoke_test() -> str:
 
 
 def main() -> int:
-    program = Path(os.environ.get("PODNOTE_YTDLP", "").strip() or "/nonexistent")
+    program = Path(settings.get("PODNOTE_YTDLP", "").strip() or "/nonexistent")
     if not program.is_file():
         print("yt-dlp update: PODNOTE_YTDLP does not name a yt-dlp program, so YouTube links are off.")
         return 1

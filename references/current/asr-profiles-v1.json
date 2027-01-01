@@ -3,12 +3,14 @@
   "about": "Which speech (ASR) model transcribes an episode. A profile names a model and how it is asked; the defaults pick one per spoken language, and a show can override them (podshows.py asr). What each model can do is declared under models and checked when a profile is chosen.",
   "models": {
     "Qwen3-ASR-1.7B-8bit": {
+      "repository": "mlx-community/Qwen3-ASR-1.7B-8bit",
       "languages": "any",
       "language_wire": "name",
       "takes_hint": true,
       "word_timestamps": false
     },
     "cohere-transcribe-2.0-8bit": {
+      "repository": "mlx-community/cohere-transcribe-2.0-8bit",
       "languages": ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
       "language_wire": "code",
       "takes_hint": false,

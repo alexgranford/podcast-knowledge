@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+import settings
 from audio_acquisition import probe_audio, sha256_file
 from podcast_transcription import (
     DEFAULT_ASR_MODEL,
@@ -33,7 +34,7 @@ MIGRATIONS = SCRIPTS / "migrations"
 POLICY = HERE.parent / "references" / "current" / "state-policy-v1.json"
 
 
-RUNTIME_READY = (Path(__import__("os").environ.get("PODNOTE_VAD_RUNTIME", "/var/lib/podnote/vad-runtime")) / "READY.json").is_file()
+RUNTIME_READY = (Path(settings.get("PODNOTE_VAD_RUNTIME", "/var/lib/podnote/vad-runtime")) / "READY.json").is_file()
 
 
 @unittest.skipUnless(RUNTIME_READY and __import__("shutil").which("ffmpeg"),

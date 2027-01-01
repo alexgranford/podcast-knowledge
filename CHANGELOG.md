@@ -2,6 +2,34 @@
 
 Each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [6.8.0] - 2027-01-01
+
+Use podcast-knowledge with more agents and more model servers. Existing oMLX settings still work.
+
+**When updating:** Run `python3 scripts/setup_vad.py` once, with the Python that runs the skill. Until then, transcription stops with the message "VAD runtime readiness/hash validation failed".
+
+### Added
+
+- **More agents.** The manual explains how to install the skill in agents other than Hermes, and how to schedule the queue and followed shows with `cron` or another scheduler. `SKILL.md` explains what to do without a schedule.
+- **More model servers.** The skill uses `/v1/audio/transcriptions` for speech and `/v1/chat/completions` for text, on one server or on two. The manual lists the servers tested. With oMLX, the skill still loads and unloads the models.
+- **A set-up check.** `scripts/check_setup.py` lists what is ready and what is missing. `--try` also sends each model a short request.
+- **Settings outside the skill folder.** `~/.podcast-knowledge/settings.env` is read when the skill folder has no `.env`, so your settings are kept when an installer replaces the folder.
+- **`PODNOTE_SERVER_URL` and `PODNOTE_SERVER_KEY`** set the model server for speech, and for text too unless `PODNOTE_BASE_URL` is set. `OMLX_BASE_URL` and `OMLX_SCRIPT_API_KEY` still work.
+
+### Changed
+
+- **Takeaway.** The sentence under the participants now gives one specific idea from the episode. The chat message quotes it.
+- **Documentation.** The README is a shorter overview with a link to a real note. The manual starts with installation and everyday use. The architecture and the data model follow.
+- **Separate text server.** When `PODNOTE_BASE_URL` is set, that server now handles the source checks as well as the notes.
+- **Settings file.** The skill reads its values directly and does not add them to the environment of the programs it starts.
+- **Speech-detection folder.** The default is now inside `PODNOTE_STATE`. An existing `/var/lib/podnote/vad-runtime` is still used.
+
+### Fixed
+
+- **Hermes installation.** `hermes skills install alexgranford/podcast-knowledge/` passes the Hermes install scan.
+- **Text server address.** An address ending in `/v1` now works.
+- **Commands for several shows.** `SKILL.md` quotes them, so the shell keeps the shows together.
+
 ## [6.7.2] - 2026-12-21
 
 ### Fixed
@@ -205,7 +233,7 @@ Fixes from an independent review of 6.5.0. No new settings. On upgrade, delete `
 
 ## [6.0.0] - 2026-11-03
 
-YouTube as a second source, every episode in its own language, several people on one installation, and crash-safe bookkeeping. See [What's new in 6.0](README.md#whats-new-in-60).
+YouTube as a second source, every episode in its own language, several people on one installation, and crash-safe bookkeeping.
 
 [Unreleased]: https://github.com/alexgranford/podcast-knowledge/compare/v6.5.0...HEAD
 [6.5.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.4.0...v6.5.0

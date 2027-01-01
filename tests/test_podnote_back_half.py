@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import notecheck
 import podnote
+import settings
 import sources
 
 
@@ -460,7 +461,7 @@ class SynthesiseTests(NamesFileTestCase):
                 mock.patch.object(podnote, "register"), mock.patch.object(podnote, "note_path", lambda root: new), \
                 mock.patch.object(podnote, "validate", lambda note, **kwargs: []), \
                 mock.patch.object(podnote, "synthesise", lambda *a: result["note"]), \
-                mock.patch.dict("os.environ", {"PODNOTE_BASE_URL": "http://model"}), mock.patch("builtins.print"):
+                mock.patch.dict(settings.FILE, {"PODNOTE_BASE_URL": "http://127.0.0.1:1"}), mock.patch("builtins.print"):
             result["note"] = ("---\napple_episode_id: '1'\n---\npartial\n", ["themes: length"])
             self.assertEqual(1, podnote.run(args))                            # a failed part fails the note
             self.assertTrue(old.is_file() and older.is_file() and not new.exists())
@@ -491,7 +492,7 @@ class SynthesiseTests(NamesFileTestCase):
                 mock.patch.object(podnote, "register"), mock.patch.object(podnote, "note_path", lambda root: new), \
                 mock.patch.object(podnote, "validate", lambda note, **kwargs: []), \
                 mock.patch.object(podnote, "synthesise", synthesise), \
-                mock.patch.dict("os.environ", {"PODNOTE_BASE_URL": "http://model"}), mock.patch("builtins.print"):
+                mock.patch.dict(settings.FILE, {"PODNOTE_BASE_URL": "http://127.0.0.1:1"}), mock.patch("builtins.print"):
             self.assertEqual(0, podnote.run(args))
             first = vocab_check.note_transcript(self.root)
             self.assertIn("Ruth Calder", first.read_text())
@@ -536,7 +537,7 @@ class SynthesiseTests(NamesFileTestCase):
                          podnote.self_introductions(chunks, "Science Hour"))
 
     def test_summary_prompt_asks_for_a_quick_summary_and_substance_only(self):
-        self.assertIn("the quick summary: one plain sentence", podnote.SUMMARY_PROMPT)
+        self.assertIn("the takeaway: one plain sentence", podnote.SUMMARY_PROMPT)
         self.assertNotIn("entiment", podnote.SUMMARY_PROMPT)
         self.assertNotIn("worth hearing", podnote.SUMMARY_PROMPT)
 

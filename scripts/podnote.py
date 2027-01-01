@@ -4,7 +4,7 @@
     podnote.py <episode-url>                full run: resolve, download, ASR, note
     podnote.py --job-dir <dir>              note only, from an existing job directory
                                             (needs asr/transcript-v1.json + source/resolved-episode-v1.json)
-    podnote.py --job-dir <dir> --model X    same, on a different oMLX model. Model output is cached per job
+    podnote.py --job-dir <dir> --model X    same, on a different text model. Model output is cached per job
                                             and per model under podnote/<model>/, so a rerun on the same
                                             model makes no model calls; delete that directory to redo it.
     add --force to overwrite an existing note for the same episode (or, when the note is another
@@ -60,11 +60,11 @@ import notecheck  # noqa: E402  (the basic note check, for a notes folder withou
 import sources  # noqa: E402  (where an episode link comes from: Apple Podcasts, YouTube)
 import languages  # noqa: E402  (the language each episode is transcribed and written in)
 
-CACHE = Path(os.environ.get("PODNOTE_CACHE", "/var/tmp/podnote"))            # job working directory
-STATE = Path(os.environ.get("PODNOTE_STATE", "/var/tmp/podnote-state"))     # lock + ASR database
-ROOT = Path(os.environ.get("PODNOTE_ROOT", str(Path.home() / "Notes")))      # notes go under it (an Obsidian vault works)
-EPISODES = Path(os.environ.get("PODNOTE_NOTES_DIR", "Podcasts"))   # relative to ROOT
-MODEL = os.environ.get("PODNOTE_MODEL", "gemma-4-26B-A4B-it-qat-4bit")
+CACHE = Path(settings.get("PODNOTE_CACHE", "/var/tmp/podnote"))            # job working directory
+STATE = Path(settings.get("PODNOTE_STATE", "/var/tmp/podnote-state"))     # lock + ASR database
+ROOT = Path(settings.get("PODNOTE_ROOT", str(Path.home() / "Notes")))      # notes go under it (an Obsidian vault works)
+EPISODES = Path(settings.get("PODNOTE_NOTES_DIR", "Podcasts"))   # relative to ROOT
+MODEL = settings.get("PODNOTE_MODEL", "gemma-4-26B-A4B-it-qat-4bit")
 
 
 def skill_version() -> str:
@@ -76,7 +76,7 @@ def skill_version() -> str:
 
 SKILL_VERSION = skill_version()
 # The tag the notes folder gives notes written by scripts rather than models (empty: none)
-SCRIPT_TAG = os.environ.get("PODNOTE_SCRIPT_TAG", "").strip()
+SCRIPT_TAG = settings.get("PODNOTE_SCRIPT_TAG", "").strip()
 # The notes folder's own metadata standard, if it has one (each part optional), relative to ROOT
 RULES = {"validator": "_meta/tools/metadata_contract.py", "models": "_meta/model-catalogue.json",
                "tags": "_meta/tag-vocabulary.json", "profile": "_meta/podcast-metadata-profile.json"}
@@ -84,7 +84,7 @@ RULES = {"validator": "_meta/tools/metadata_contract.py", "models": "_meta/model
 # the skill folder (which a deploy replaces and which is read-only)
 NAMES_FILE = STATE / "names.txt"
 
-SECTION_WORDS = int(os.environ.get("PODNOTE_SECTION_WORDS", "1800"))   # transcript words per part
+SECTION_WORDS = int(settings.get("PODNOTE_SECTION_WORDS", "1800"))   # transcript words per part
 SECTION_MAX_TOKENS = int(SECTION_WORDS * 1.0) + 200                       # a cap, not a target: notes grow with the part
 THEMES_MAX_TOKENS = 3200
 SUMMARY_MAX_TOKENS = 700
@@ -507,6 +507,7 @@ def sections(transcript: dict) -> list[str]:
 def ask(base_url: str, headers: dict, prompt: str, max_tokens: int, system: str = "") -> tuple[str, str]:
     """One model call. Returns (text, finish_reason). Never retries. system: a system message (the
     language of a note not in English)."""
+    import omlx_client
     messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
     response = requests.post(base_url + "/v1/chat/completions", headers=headers, timeout=(15, 900), json={
         "model": MODEL, "messages": messages, "stream": False,
@@ -517,7 +518,7 @@ def ask(base_url: str, headers: dict, prompt: str, max_tokens: int, system: str 
         # and repeated bullets; greedy decoding loops on list output. Thinking cost 5x the time
         # for no clear gain, so it stays off.
         "temperature": 1.0, "top_p": 0.95, "top_k": 64,
-        "chat_template_kwargs": {"enable_thinking": False},
+        "chat_template_kwargs": {"enable_thinking": False}, **omlx_client.no_thinking(base_url, headers),
     })
     response.raise_for_status()
     choice = response.json()["choices"][0]
@@ -1460,7 +1461,7 @@ def main() -> int:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--retranscribe", action="store_true",
                         help="with a URL: set the earlier transcript and model output aside and transcribe again")
-    parser.add_argument("--model", default=MODEL, help=f"oMLX model id for this run (default {MODEL})")
+    parser.add_argument("--model", default=MODEL, help=f"text model for this run (default {MODEL})")
     parser.add_argument("--language", help="the language the episode is spoken in (its English name or ISO 639-1 code)")
     parser.add_argument("--language-source", default="user", choices=["user", "show", "detected", "default"],
                         help="with --language: who decided it (the queue passes its own decision); only 'user' may "
@@ -1536,15 +1537,11 @@ def run(args: argparse.Namespace) -> int:
             results.emit("EXISTS", f"{target}")
             return 0
         used: list = []                            # the transcript the note is written from (names fixed)
-        if os.environ.get("PODNOTE_BASE_URL"):     # any OpenAI-compatible endpoint; no model load/unload
-            note, problems = synthesise(root, os.environ["PODNOTE_BASE_URL"].rstrip("/"),
-                                        {"Authorization": f"Bearer {os.environ.get('PODNOTE_API_KEY', '')}"}, origin, used)
-        else:                                      # local oMLX: the arbiter loads MODEL and always unloads it
-            import omlx_client
-            from model_arbiter import local_model_session
-            with local_model_session(root.name, "podnote", state_root=CACHE / "model-arbiter",
-                                     model=MODEL, operation="podnote") as config:
-                note, problems = synthesise(root, config["base_url"], omlx_client.headers(config), origin, used)
+        import omlx_client
+        from model_arbiter import local_model_session
+        with local_model_session(root.name, "podnote", state_root=CACHE / "model-arbiter",
+                                 model=MODEL, operation="podnote") as config:
+            note, problems = synthesise(root, config["base_url"], omlx_client.headers(config), origin, used)
 
         if problems:                               # any failed part fails the note; the old one stays
             write_record(root, failed=problems)

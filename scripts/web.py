@@ -4,7 +4,6 @@ skipped for the rest of the pass. Used by the validation pass and by the show re
 from __future__ import annotations
 
 import json
-import os
 import time
 import urllib.error
 import urllib.parse
@@ -13,7 +12,7 @@ import urllib.request
 import settings  # noqa: F401  (importing it loads the project .env: PODNOTE_CONTACT)
 
 # Wikimedia asks automated clients for contact details (and limits anonymous ones to 10 requests a minute)
-CONTACT = os.environ.get("PODNOTE_CONTACT", "").strip()
+CONTACT = settings.get("PODNOTE_CONTACT", "").strip()
 AGENT = f"podnote-verify/1.0 ({CONTACT}) python-urllib/3" if CONTACT else "podnote-verify/1.0 python-urllib/3"
 THROTTLED: set[str] = set()                               # hosts that kept answering 429 in this pass
 

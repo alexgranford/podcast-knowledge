@@ -53,6 +53,8 @@ def private_registry(tmp_path, monkeypatch):
     monkeypatch.setattr(sources.youtube, "ytdlp_program",
                         lambda: real() if os.environ.get("PODNOTE_YTDLP") == "" else "/usr/bin/yt-dlp")
     import notify                                           # never a real message, never the real user list
+    import omlx_client
+    monkeypatch.setattr(omlx_client, "_managed", {})          # what was learnt of one test's server
     import users
     monkeypatch.setattr(users, "STATE", tmp_path / "users-state")
     sent = []
@@ -63,5 +65,6 @@ def private_registry(tmp_path, monkeypatch):
             if hasattr(module, name):
                 assert str(getattr(module, name)).startswith(str(tmp_path)), f"{module.__name__}.{name} is not the test's"
     for name in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_USER_ID", "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_USER_NAME",
+                 "PODNOTE_SERVER_URL", "PODNOTE_SERVER_KEY", "PODNOTE_BASE_URL", "PODNOTE_API_KEY", "OMLX_BASE_URL", "OMLX_SCRIPT_API_KEY",
                  "PODNOTE_DIGEST_MODEL", "PODNOTE_OPEN_URL", "PODNOTE_VAULT"):     # a test sets those it needs
         monkeypatch.delenv(name, raising=False)

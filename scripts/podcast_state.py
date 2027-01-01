@@ -19,10 +19,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+import settings
+
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 POLICY_PATH = ROOT / "references" / "current" / "state-policy-v1.json"
-DEFAULT_STATE_ROOT = Path(os.environ.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
+DEFAULT_STATE_ROOT = Path(settings.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
 
 ACTIVE_STAGES = (
     "queued", "resolving", "acquiring_audio", "transcribing",
@@ -118,7 +120,7 @@ class SingleWorkerLock:
             raise WorkerLockUnavailable(f"Another podcast worker holds {self.path}") from error
         stream.seek(0)
         stream.truncate()
-        stream.write(f"pid={__import__('os').getpid()} acquired_at={iso()}\n")
+        stream.write(f"pid={os.getpid()} acquired_at={iso()}\n")
         stream.flush()
         self._stream = stream
         return self

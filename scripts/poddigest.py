@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 import urllib.parse
@@ -52,7 +51,7 @@ import store  # noqa: E402
 import users  # noqa: E402
 from files import atomic_json, atomic_write  # noqa: E402
 
-CACHE = Path(os.environ.get("PODNOTE_CACHE", "/var/tmp/podnote"))
+CACHE = Path(settings.get("PODNOTE_CACHE", "/var/tmp/podnote"))
 ZONE = ZoneInfo("Europe/London")
 TRANSCRIPTS = 45_000                   # words of transcript one theme is written from at most; beyond it, the notes alone
 HERMES_SECONDS = 600                   # for all of a digest's calls to Hermes' main model, before the local one takes over
@@ -407,7 +406,7 @@ def write(episodes: list[dict]) -> tuple[str, str]:
     """(the digest's text, the model that wrote it): Hermes' main model when PODNOTE_DIGEST_MODEL=hermes, and
     the local model otherwise or when that fails for any reason."""
     import podnote
-    if os.environ.get("PODNOTE_DIGEST_MODEL", "").strip().lower() == "hermes":
+    if settings.get("PODNOTE_DIGEST_MODEL", "").strip().lower() == "hermes":
         try:
             ask = hermes_ask()
             text = draft(ask, episodes)
@@ -436,9 +435,6 @@ def local_model(private: bool = False):
             return text
         return ask
 
-    if os.environ.get("PODNOTE_BASE_URL"):
-        yield asking(os.environ["PODNOTE_BASE_URL"].rstrip("/"), {"Authorization": f"Bearer {os.environ.get('PODNOTE_API_KEY', '')}"})
-        return
     import omlx_client
     from model_arbiter import local_model_session
     with local_model_session("themes-digest", "poddigest", state_root=CACHE / "model-arbiter",
@@ -642,7 +638,7 @@ def open_link(path: Path) -> str:
     """A web link that opens this note in Obsidian. Chat apps make only web links tappable, so it goes to a
     small page (PODNOTE_OPEN_URL, see docs/MANUAL.md) that hands the phone over to the app. What follows the #
     stays in the phone's browser: the page's server is never told the vault or the note."""
-    page, vault = os.environ.get("PODNOTE_OPEN_URL", "").strip(), os.environ.get("PODNOTE_VAULT", "").strip()
+    page, vault = settings.get("PODNOTE_OPEN_URL", "").strip(), settings.get("PODNOTE_VAULT", "").strip()
     if not page.startswith("https://") or not vault:
         return ""
     quoted = [urllib.parse.quote(part, safe="") for part in (vault, path.relative_to(podshows.ROOT).with_suffix("").as_posix())]

@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import fcntl
 import json
-import os
 import re
 import sys
 import urllib.parse
@@ -54,9 +53,9 @@ import podqueue  # noqa: E402
 import podshows  # noqa: E402
 import sources  # noqa: E402
 
-STATE = Path(os.environ.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
+STATE = Path(settings.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
 MIN_SECONDS = 5 * 60                   # anything shorter is a trailer or a clip, on every source
-SOURCE_WAIT_HOURS = float(os.environ.get("PODNOTE_SOURCE_WAIT_HOURS", "12"))  # a lower-priority copy waits this long
+SOURCE_WAIT_HOURS = float(settings.get("PODNOTE_SOURCE_WAIT_HOURS", "12"))  # a lower-priority copy waits this long
 NOTIFY_AFTER = timedelta(days=3)
 STALE_HOURS = 48                       # a source unreadable this long is reported (once)
 PENDING_DAYS = 7                       # a video YouTube still refuses after this long is reported (once), not dropped
