@@ -14,7 +14,6 @@ answered 404 for whole channels on 2026-11-02, a day after working, so they are 
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -23,6 +22,7 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
+import settings
 from sources import Ref, SourceError, episode, utc_text
 
 NAME, ID_FIELD, JOB_PREFIX, LABEL, ICON = "youtube", "youtube_video_id", "youtube", "YouTube", "▶️"
@@ -114,7 +114,7 @@ def explain(stderr: str) -> SourceError:
 
 
 def ytdlp_program() -> str:
-    program = os.environ.get("PODNOTE_YTDLP", "").strip()
+    program = settings.get("PODNOTE_YTDLP", "").strip()
     if not program or not Path(program).is_file():
         raise SourceError("YouTube links are switched off here: PODNOTE_YTDLP does not name a yt-dlp program")
     return program

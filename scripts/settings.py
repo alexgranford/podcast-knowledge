@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Load the project's .env into the environment.
+"""The skill's settings: the environment first, then one file: PODNOTE_ENV_FILE, else .env in the skill's
+folder, else ~/.podcast-knowledge/settings.env, which an installer that replaces the folder leaves alone.
 
-Every PODNOTE_* and OMLX_* default is read from os.environ, so this must run before any
-module computes one. Importing it has that effect; it never overrides a variable that is
-already set, so the shell still wins over the file.
+Every PODNOTE_* and OMLX_* setting is read with get(). The file's values stay in this module and are not
+put into the environment, so the programs the skill starts (ffmpeg, yt-dlp, pip) do not inherit its keys
+from the file. A variable already set wins over the file, so the shell still decides.
 """
 from __future__ import annotations
 
@@ -11,7 +12,16 @@ import os
 import re
 from pathlib import Path
 
-ENV_FILE = Path(os.environ.get("PODNOTE_ENV_FILE") or Path(__file__).resolve().parents[1] / ".env")
+
+
+def env_file(skill: Path, home: Path) -> Path:
+    """The settings file, when PODNOTE_ENV_FILE does not name one."""
+    beside = skill / ".env"
+    return beside if beside.is_file() else home / ".podcast-knowledge" / "settings.env"
+
+
+ENV_FILE = Path(os.environ.get("PODNOTE_ENV_FILE") or env_file(Path(__file__).resolve().parents[1], Path.home()))
+FILE: dict[str, str] = {}          # what the file says
 
 
 def parse(text: str) -> dict[str, str]:
@@ -37,7 +47,12 @@ def load(path: Path = ENV_FILE) -> None:
     if not path.is_file():
         return
     for name, value in parse(path.read_text(encoding="utf-8", errors="replace")).items():
-        os.environ.setdefault(name, value)
+        FILE.setdefault(name, value)           # one answer for the whole run, also when the file changes meanwhile
+
+
+def get(name: str, default: str = "") -> str:
+    """One setting, by name."""
+    return os.environ.get(name, FILE.get(name, default))
 
 
 load()

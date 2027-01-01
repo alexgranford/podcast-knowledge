@@ -57,7 +57,6 @@ import argparse
 import calendar
 import fcntl
 import json
-import os
 import re
 import statistics
 import sys
@@ -74,9 +73,9 @@ import settings  # noqa: E402,F401  (importing it loads the project .env)
 from files import atomic_write  # noqa: E402
 import notes  # noqa: E402  (reading notes)
 
-STATE = Path(os.environ.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
-ROOT = Path(os.environ.get("PODNOTE_ROOT", str(Path.home() / "Notes")))
-SHOWS_DIR = Path(os.environ.get("PODNOTE_NOTES_DIR", "Podcasts"))   # relative to ROOT; one folder per show in it
+STATE = Path(settings.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
+ROOT = Path(settings.get("PODNOTE_ROOT", str(Path.home() / "Notes")))
+SHOWS_DIR = Path(settings.get("PODNOTE_NOTES_DIR", "Podcasts"))   # relative to ROOT; one folder per show in it
 WINDOW_EPISODES, WINDOW_DAYS = 20, 30
 REGULAR_SHARE, COHOST_SHARE = 0.5, 0.1
 WEAK_EVIDENCE = 3                      # episodes before an unconfirmed name becomes a host
@@ -748,7 +747,7 @@ def render() -> Path:
     text = "\n".join([
         *front, "# Podcast shows", "",
         "> [!info] Generated from the show registry — edits here are overwritten.",
-        "> Change it through Hermes: \"follow <show>\", \"unfollow <show>\", \"hosts of <show> are A, B\",",
+        "> Change it by asking your agent: \"follow <show>\", \"unfollow <show>\", \"hosts of <show> are A, B\",",
         "> \"C co-hosts <show>\", \"C is not a host of <show>\", \"watch <show> on YouTube <link>\". Followed shows are",
         "> checked every 30 minutes on each source; an episode is made from the first source (by priority) that has it.",
         "> Followers: how many people follow the show; a followed show is checked for new episodes.", "",

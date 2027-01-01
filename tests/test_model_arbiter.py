@@ -2,7 +2,6 @@
 """Focused model-residency contract test."""
 from __future__ import annotations
 
-import os
 import sys
 import tempfile
 import unittest
@@ -13,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import model_arbiter
+import settings
 
 
 class ModelResidencyTests(unittest.TestCase):
@@ -31,7 +31,8 @@ class ModelResidencyTests(unittest.TestCase):
             return {"id": model, "loaded": load}
 
         invented = {"OMLX_BASE_URL": "http://127.0.0.1:8000", "OMLX_SCRIPT_API_KEY": "test-key"}   # no server is called
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, invented), \
+        with tempfile.TemporaryDirectory() as directory, patch.dict(settings.FILE, invented), \
+             patch.object(model_arbiter.omlx_client, "managed", lambda config: True), \
              patch.object(model_arbiter.omlx_text, "loaded_models", loaded_models), \
              patch.object(model_arbiter.omlx_text, "transition", transition):
             with model_arbiter.local_model_session(

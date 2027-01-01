@@ -25,7 +25,7 @@ from pathlib import Path
 
 import settings  # noqa: F401  (importing it loads the project .env: PODNOTE_STATE)
 
-STATE = Path(os.environ.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
+STATE = Path(settings.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (link TEXT PRIMARY KEY, position INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY, at TEXT NOT NULL, person TEXT NOT NULL,

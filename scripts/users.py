@@ -28,11 +28,12 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import settings
 from files import atomic_write
 
-STATE = Path(os.environ.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
-HERMES_CODE = Path(os.environ.get("HERMES_CODE_DIR", "/opt/hermes"))     # Hermes's own modules, when installed
-DAILY_LIMIT = int(os.environ.get("PODNOTE_USER_DAILY_LIMIT", "10"))      # episodes a member may queue a day
+STATE = Path(settings.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
+HERMES_CODE = Path(settings.get("HERMES_CODE_DIR", "/opt/hermes"))     # Hermes's own modules, when installed
+DAILY_LIMIT = int(settings.get("PODNOTE_USER_DAILY_LIMIT", "10"))      # episodes a member may queue a day
 ROLES = ("admin", "member", "blocked")
 
 
@@ -176,9 +177,10 @@ def admin_only(action: str) -> str:
 def hermes_setting(name: str) -> str:
     """A setting from Hermes's own .env. Hermes keeps its allowlists out of the commands it runs, so the
     skill reads them where the gateway does ($HERMES_HOME/.env, in Docker /opt/data/.env)."""
-    if os.environ.get(name):
-        return os.environ[name]
-    homes = [Path(os.environ["HERMES_HOME"])] if os.environ.get("HERMES_HOME") else []
+    if value := os.environ.get(name):
+        return value
+    home = os.environ.get("HERMES_HOME")
+    homes = [Path(home)] if home else []
     for env_file in [home / ".env" for home in homes + [Path.home() / ".hermes", Path("/opt/data")]]:
         try:
             for line in env_file.read_text(encoding="utf-8").splitlines():

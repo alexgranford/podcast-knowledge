@@ -292,8 +292,11 @@ def test_a_member_cannot_make_or_verify_a_note_directly(people, capsys):
 
 def test_the_queue_runs_its_work_outside_the_chat_that_started_it(people):
     session(people, "whatsapp", "440000000002", "Robin")
-    code, output = podqueue.run_owned([sys.executable, "-c", "import os; print(os.environ.get('HERMES_SESSION_PLATFORM', '-'))"], 30)
-    assert (code, output.strip()) == (0, "-")
+    people.setenv("HERMES_SESSION_SOMETHING_NEW", "x")                            # also one this skill does not know
+    people.setenv("PODNOTE_KEPT", "kept")
+    code, output = podqueue.run_owned([sys.executable, "-c", "import os; print([os.environ.get(n) for n in"
+                                       " ('HERMES_SESSION_PLATFORM', 'HERMES_SESSION_SOMETHING_NEW', 'PODNOTE_KEPT')])"], 30)
+    assert (code, output.strip()) == (0, "[None, None, 'kept']")
 
 
 def test_an_episode_found_made_only_when_its_turn_comes_still_reaches_whoever_asked(people, tmp_path):
@@ -604,14 +607,15 @@ def test_a_follow_notice_is_sent_even_if_the_table_cannot_be_redrawn(people, cap
     assert notify.sent == [("telegram:111", "👤 Robin follows Harbour Talk")]
 
 
-def test_two_processes_opening_a_new_store_at_once_both_succeed(tmp_path):
+def test_two_processes_opening_a_new_store_at_once_both_succeed(tmp_path, monkeypatch):
     import subprocess
     scripts = Path(__file__).resolve().parents[1] / "scripts"
     code = "import store; store.transaction().__enter__()"   # connect, WAL, schema, BEGIN IMMEDIATE
     for attempt in range(8):
         state = tmp_path / f"fresh-{attempt}"
-        env = {**__import__("os").environ, "PODNOTE_STATE": str(state), "PODNOTE_ENV_FILE": "/nonexistent"}
-        runs = [subprocess.Popen([sys.executable, "-c", code], cwd=scripts, env=env, stderr=subprocess.PIPE, text=True)
+        monkeypatch.setenv("PODNOTE_STATE", str(state))
+        monkeypatch.setenv("PODNOTE_ENV_FILE", "/nonexistent")
+        runs = [subprocess.Popen([sys.executable, "-c", code], cwd=scripts, stderr=subprocess.PIPE, text=True)
                 for _ in range(3)]
         errors = [run.communicate(timeout=60)[1] for run in runs]
         assert all(run.returncode == 0 for run in runs), errors

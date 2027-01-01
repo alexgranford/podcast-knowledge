@@ -13,6 +13,7 @@ python3 -m pytest -q tests
 
 - **Tests run offline.** Mock every network, model and message boundary. The fixtures in `tests/conftest.py` keep each test off the real state, cache and notes.
 - **Fixtures are fictional.** No real names, phone numbers, chat ids, credentials or followed shows.
+- **The skill must stay installable, by every agent.** Keep what only one agent offers optional. `hermes skills install` scans every file here, tests included, and refuses code that handles the whole environment or names a secrets file by its path.
 - **One change per pull request,** with a test that fails without it.
 - **Documentation follows the code.** Update the README, `docs/MANUAL.md`, `SKILL.md` and `CHANGELOG.md` (under Unreleased) where the change touches them.
 

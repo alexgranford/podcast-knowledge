@@ -62,7 +62,7 @@ SUMMARY_PROMPT = """Below are the key themes of one podcast episode. Write the o
 
 **Participants:** the hosts taking part (given below) first, then every guest the episode description or the themes name, each name in bold followed by their role in brackets, for example **Maya Lindqvist** (host), **Ruth Calder** (guest, historian). List only people who take part in the conversation; never someone who is only discussed. This line always starts with **Participants:**.
 
-Then the quick summary: one plain sentence of 15 to 30 words saying what is discussed — the subject and the angle taken, as concrete as the themes allow. No label.
+Then the takeaway: one plain sentence of 12 to 28 words with the single most specific or surprising thing argued or explained. Pick one idea and say it concretely, so that someone who has not heard the episode learns something from it; do not list or cover all the subjects. An opinion stays the opinion of whoever holds it. No label.
 
 Then one clear paragraph of 60 to 110 words: where the discussion goes and where it lands — its main arguments and conclusions. Plain prose, no label.
 

@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import settings
 import ytdlp_update
 
 
@@ -12,7 +13,7 @@ class UpdateTests(unittest.TestCase):
 
     def run_update(self, versions, results, codes=(0, 0)):
         installs, codes = [], list(codes)
-        with mock.patch.dict("os.environ", {"PODNOTE_YTDLP": __file__}), \
+        with mock.patch.object(settings, "get", lambda name, default="": __file__ if name == "PODNOTE_YTDLP" else default), \
                 mock.patch.object(ytdlp_update, "pip", lambda program, *a: installs.append(a[-1]) or mock.Mock(returncode=codes.pop(0))), \
                 mock.patch.object(ytdlp_update, "version", side_effect=versions), \
                 mock.patch.object(ytdlp_update, "smoke_test", side_effect=results), \

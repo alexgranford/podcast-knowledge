@@ -4,8 +4,8 @@
 
 | version | supported |
 | --- | --- |
-| 6.0.x | yes |
-| older | no |
+| the latest release | yes |
+| older | no: please update |
 
 ## Reporting a problem
 

@@ -5,15 +5,16 @@ from __future__ import annotations
 
 import fcntl
 import json
-import os
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+import omlx_client
 import omlx_text
+import settings
 
-DEFAULT_STATE = Path(os.environ.get("PODNOTE_CACHE", "/var/tmp/podnote")) / "state"
+DEFAULT_STATE = Path(settings.get("PODNOTE_CACHE", "/var/tmp/podnote")) / "state"
 
 
 def now() -> str:
@@ -35,6 +36,9 @@ def current_lease(state_root: str | Path = DEFAULT_STATE) -> dict | None:
 
 
 def _switch_exact(config: dict, requested: str) -> list[str]:
+    """Only this model loaded. A server that does not manage its models loads it when the request comes."""
+    if not omlx_client.managed(config):
+        return [requested]
     loaded = omlx_text.loaded_models(config)
     for model in loaded:
         if model != requested:
@@ -48,6 +52,8 @@ def _switch_exact(config: dict, requested: str) -> list[str]:
 
 
 def _unload_all(config: dict) -> list[str]:
+    if not omlx_client.managed(config):
+        return []
     for model in omlx_text.loaded_models(config):
         omlx_text.transition(config, model, False)
     loaded = omlx_text.loaded_models(config)
@@ -63,7 +69,7 @@ def reconcile(state_root: str | Path = DEFAULT_STATE, base_url: str | None = Non
         fcntl.flock(stream, fcntl.LOCK_EX)
         config = omlx_text.settings(base_url)
         lease = current_lease(root)
-        loaded = omlx_text.loaded_models(config)
+        loaded = omlx_text.loaded_models(config) if omlx_client.managed(config) else []
         # A live local session holds this same file lock. If reconcile acquires
         # it while a lease or loaded model remains, the prior owner exited
         # before cleanup completed. Return the host to an unloaded state.
@@ -71,7 +77,7 @@ def reconcile(state_root: str | Path = DEFAULT_STATE, base_url: str | None = Non
         if needs_cleanup:
             _unload_all(config)
             lease_path(root).unlink(missing_ok=True)
-        return {"loaded_models": omlx_text.loaded_models(config), "lease": current_lease(root),
+        return {"loaded_models": omlx_text.loaded_models(config) if omlx_client.managed(config) else [], "lease": current_lease(root),
                 "cleaned": needs_cleanup}
 
 
@@ -114,8 +120,7 @@ def asr_model_session(
             finally:
                 # Keep ASR resident only between sequential ASR windows. A
                 # subsequent text-model session replaces it and exits unloaded.
-                loaded = omlx_text.loaded_models(config)
-                if loaded != [model]:
+                if omlx_client.managed(config) and omlx_text.loaded_models(config) != [model]:
                     _switch_exact(config, model)
                 lease_path(root).unlink(missing_ok=True)
 
@@ -130,6 +135,11 @@ def local_model_session(
     model: str = omlx_text.TEXT_MODEL,
     operation: str = "local_preparation",
 ):
+    """The text model for the notes, with its server's address and key. A separate text service (PODNOTE_BASE_URL)
+    is used as it is: it holds no model of ours, so there is nothing to lock, load or unload."""
+    if not base_url and (separate := omlx_client.text_server()):
+        yield {**separate, "model": model}
+        return
     root = Path(state_root); root.mkdir(parents=True, exist_ok=True)
     lock = root / "omlx-model.lock"
     with lock.open("a+") as stream:

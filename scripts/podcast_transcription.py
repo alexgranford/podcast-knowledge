@@ -7,7 +7,6 @@ import collections
 import contextlib
 import json
 import math
-import os
 import re
 import subprocess
 import sys
@@ -15,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+import settings
 from audio_acquisition import probe_audio, sha256_file
 from contracts import validate
 from model_arbiter import DEFAULT_STATE as DEFAULT_MODEL_ARBITER_STATE, asr_model_session
@@ -29,7 +29,9 @@ from podcast_asr import (  # noqa: E402
 from podcast_state import PodcastStore, StateKernelError, file_sha256, payload_hash, worker_session
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_RUNTIME = Path(os.environ.get("PODNOTE_VAD_RUNTIME", "/var/lib/podnote/vad-runtime"))
+OLD_RUNTIME = Path("/var/lib/podnote/vad-runtime")          # the default before 6.8, kept where it is in use
+DEFAULT_RUNTIME = Path(settings.get("PODNOTE_VAD_RUNTIME") or (
+    OLD_RUNTIME if OLD_RUNTIME.is_dir() else Path(settings.get("PODNOTE_STATE", "/var/tmp/podnote-state")) / "vad-runtime"))
 DEFAULT_VAD_CLI = ROOT / "scripts" / "podcast_vad.py"
 DEFAULT_VAD_MODEL = ROOT / "assets" / "silero-vad" / "6.2.1" / "model.onnx"
 DEFAULT_WINDOW_POLICY = ROOT / "references" / "current" / "asr-window-policy-v1.json"

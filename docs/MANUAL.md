@@ -1,8 +1,181 @@
 # podcast-knowledge manual
 
-How to run, tune and troubleshoot podcast-knowledge. The [README](../README.md) covers what it is, the architecture and data model, prerequisites and installation.
+How to install, run, tune and troubleshoot podcast-knowledge. The [README](../README.md) says what it is and shows an example.
 
-**Contents:** [Usage](#usage) · [Configuration](#configuration) · [Models](#models) · [How it works](#how-it-works) · [Data definitions](#data-definitions) · [Testing and validation](#testing-and-validation) · [Limitations and failure modes](#limitations-and-failure-modes) · [Repository layout](#repository-layout)
+**Contents:** [Prerequisites](#prerequisites) · [Installation](#installation) · [Usage](#usage) · [Configuration](#configuration) · [Models](#models) · [How it works](#how-it-works) · [Architecture](#architecture) · [Data definitions](#data-definitions) · [Testing and validation](#testing-and-validation) · [Limitations and failure modes](#limitations-and-failure-modes) · [Repository layout](#repository-layout)
+
+## Prerequisites
+
+| need | what | notes |
+| --- | --- | --- |
+| required | a Mac with Apple Silicon for the models | memory and models: see [The reference models](#the-reference-models) |
+| required | Python 3.11+ and `ffmpeg` (with `ffprobe`) | on the machine that runs the scripts |
+| required | a model server for speech and one for text, or one for both | see [Model servers](#model-servers) |
+| required | a notes folder, a state folder and a cache folder | the cache holds about 0.5–1 MB of text per episode; audio only while it is transcribed |
+| required | network access to Apple Podcasts | catalogue, feeds, audio |
+| for YouTube | [yt-dlp](https://github.com/yt-dlp/yt-dlp) in its own venv, with Node.js or Deno | see [YouTube](#youtube) |
+| optional | an agent that reads `SKILL.md`, and a scheduler | asking in plain words; the queue and followed shows. See [With any agent](#with-any-agent) and [With Hermes](#with-hermes) |
+| optional | a [Brave Search API](https://brave.com/search/api/) key | web evidence for claims, the real names of cited books |
+| optional | Wikipedia, Wikidata, Open Library, OpenAlex | without them the validation pass does less; notes are still written |
+| optional | a metadata standard of your own in the notes folder | see [Notes: format and checks](#notes-format-and-checks) |
+
+| file | what it installs | where |
+| --- | --- | --- |
+| `requirements.txt` | `requests`, `jsonschema`, `PyYAML` | the Python that runs the scripts |
+| `requirements-vad.txt` | `onnxruntime`, `numpy` | the speech-detection venv; `scripts/setup_vad.py` installs it |
+| `requirements-dev.txt` | the above plus `pytest` | only for running the tests |
+
+## Installation
+
+Run these on the machine that will run the scripts.
+
+1. **Code and packages.**
+
+   ```bash
+   git clone https://github.com/alexgranford/podcast-knowledge.git && cd podcast-knowledge
+   python3 -m venv .venv && . .venv/bin/activate   # its own Python packages; run the scripts with this venv
+   python3 -m pip install -r requirements.txt
+   ffmpeg -version                                # must work; install ffmpeg first if it does not
+   ```
+
+2. **Model server.** Start one and note its address: see [Model servers](#model-servers) for what each needs.
+   - Plain `http://` is accepted only for this machine or the local network, for speech and text alike; anything else needs `https://`.
+3. **Settings** (see [Configuration](#configuration)).
+
+   ```bash
+   cp .env.example .env && chmod 600 .env          # then set PODNOTE_ROOT, PODNOTE_STATE and PODNOTE_SERVER_URL in it
+   mkdir -p /var/tmp/podnote-state                 # the folder you set as PODNOTE_STATE
+   cp names.example.txt /var/tmp/podnote-state/names.txt   # optional: your own fixes for misheard names
+   ```
+
+4. **Speech-detection runtime:** `python3 scripts/setup_vad.py`.
+   - Installs `requirements-vad.txt` into its own venv and self-tests the bundled Silero model.
+   - Writes `READY.json` with checksums of the model, `scripts/podcast_vad.py`, the window policy and the installed versions.
+   - Transcription checks that record before every job, and stops with "VAD runtime readiness/hash validation failed" after an update that changed one of them: run the script again.
+5. **For YouTube:** yt-dlp in a venv of its own, and `PODNOTE_YTDLP` pointing at it.
+
+   ```bash
+   python3 -m venv /path/to/yt-dlp && /path/to/yt-dlp/bin/pip install "yt-dlp[default]"
+   # .env: PODNOTE_YTDLP=/path/to/yt-dlp/bin/yt-dlp
+   ```
+
+6. **Check the set-up:** `python3 scripts/check_setup.py` names whatever is still missing and changes nothing. With `--try` it also sends each model one tiny request, which can take minutes the first time, while the model is fetched or loaded.
+
+### With any agent
+
+An agent that reads `SKILL.md` and can run commands can use the skill: it finds the right script for what you ask, runs it and passes on the answer. `npx skills add alexgranford/podcast-knowledge` puts the skill where Claude Code, Codex, Cursor and many others look for it; for another agent, copy this folder into its skills folder.
+
+1. **Keep your own files outside the skill folder,** because an installer replaces that folder at each update:
+
+   ```bash
+   mkdir -p ~/.podcast-knowledge && chmod 700 ~/.podcast-knowledge
+   python3 -m venv ~/.podcast-knowledge/venv
+   ~/.podcast-knowledge/venv/bin/pip install -r <skill folder>/requirements.txt
+   cp <skill folder>/.env.example ~/.podcast-knowledge/settings.env && chmod 600 ~/.podcast-knowledge/settings.env
+   ```
+
+   Fill in `settings.env`; it is read when the skill folder has no `.env`. Then steps 4 to 6 above, with `~/.podcast-knowledge/venv/bin/python` in place of `python3`.
+2. **One episode at a time needs nothing more.** The agent makes the note and checks it while you wait.
+3. **For a queue and followed shows, schedule two jobs,** with `cron`, `launchd` or the agent's own scheduler. For `cron`:
+
+   ```bash
+   */5 * * * *  ~/.podcast-knowledge/venv/bin/python <skill folder>/scripts/podqueue.py run
+   7,37 * * * * ~/.podcast-knowledge/venv/bin/python <skill folder>/scripts/podmonitor.py
+   ```
+
+   - `ffmpeg` must be on the job's `PATH`, which in `cron` is short: add a `PATH=` line if it is not found.
+   - The first makes at most one note per run, and sends the themes digests when they are due; the second looks for new episodes of the shows you follow.
+   - A job prints a message when a note is ready or has failed, and nothing otherwise. `cron` mails it; an agent's scheduler can send it on.
+   - Tell your agent that the queue is scheduled, so that it queues a link instead of making the note at once.
+4. **Optional jobs:** `podshows.py digest` weekly for changes to your shows, and `ytdlp_update.py` weekly with YouTube.
+
+Messages sent straight to a chat app, and other people following shows from their own chat, need Hermes.
+
+### With Hermes
+
+[Hermes](https://hermes-agent.nousresearch.com) takes links from chat, runs the scheduled jobs and sends the messages.
+
+1. **Install the skill:**
+
+   ```bash
+   hermes skills install alexgranford/podcast-knowledge/      # the / at the end is needed
+   ```
+
+   It lands in `~/.hermes/skills/podcast-knowledge/`. Run the commands below from that folder.
+
+   - Hermes shows its security scan and asks before it installs. Or copy this folder into Hermes's skills folder yourself, for example `~/.hermes/skills/media/podcast-knowledge/` (in Docker `/opt/data/skills/…`).
+   - Install `requirements.txt` into the Python Hermes runs tools with: in the Docker image, `/opt/hermes/.venv`.
+   - Add the packages and `ffmpeg` to the image, so a rebuild keeps them.
+2. **Settings** go in Hermes's `.env`; the skill folder needs none. Hermes rereads it for every cron run, so no restart is needed.
+3. **Speech-detection runtime:** build it once, with the same Python (`scripts/setup_vad.py`).
+4. **Wrappers:** copy `hermes/` to `~/.hermes/scripts/` (in Docker `/opt/data/scripts/`), and check each with a dry start, which prints the script and Python it would run and runs nothing:
+
+   ```bash
+   python3 ~/.hermes/scripts/podcast-queue.py --check
+   ```
+
+5. **Cron jobs:** each runs a script with no model and sends its output to `<channel>` (`telegram`, `discord`, `signal`, `platform:chat_id` for WhatsApp, or `origin`); empty output sends nothing.
+
+   ```bash
+   hermes cron create "*/5 * * * *" --name podcast-queue --script podcast-queue.py --no-agent --deliver <channel>
+   hermes cron create "7,37 * * * *" --name podcast-monitor --script podcast-monitor.py --no-agent --deliver <channel>
+   hermes cron create "15 7 * * 1" --name podcast-shows-digest --script podcast-shows-digest.py --no-agent --deliver <channel>
+   hermes cron create "40 5 * * 0" --name yt-dlp-update --script yt-dlp-update.py --no-agent --deliver <channel>   # with YouTube
+   ```
+
+6. **First link:** send one to Hermes. The agent queues it (see `SKILL.md`) and replies with one line naming the language; a message follows when the note is written or has failed.
+
+**How the wrappers find things:**
+
+- **The skill** — under `~/.hermes/skills/`, or `PODNOTE_SKILL_DIR`.
+- **The Python** — `PODNOTE_PYTHON`, else the Docker image's `/opt/hermes/.venv`; Hermes may start cron scripts on its own managed environment, which lacks the skill's packages.
+- **The notes folder** — must be mounted into the container when Hermes runs in Docker.
+
+### Updating
+
+```bash
+git pull
+python3 -m pip install -r requirements.txt
+python3 scripts/setup_vad.py                  # only needed if a job reports the readiness check failing
+python3 -m pytest -q tests
+```
+
+- **Untouched by an update:** settings, `names.txt`, the queue, the show registry and the notes.
+- **From before the queue's store:** the first run moves the queue and requests into it one time and keeps the old files as `*.before-store`.
+- **Wrappers:** copy `hermes/` again when one changed.
+- **After upgrading Hermes:** run `scripts/check_hermes.py`.
+- **An installed skill** is not updated by a merged pull request. After copying a change into it, run its tests and confirm the cron runtime uses it:
+
+  ```bash
+  python3 scripts/check_install.py --installed <installed-skill-dir> --wrapper <hermes-scripts-dir>/podcast-monitor.py
+  ```
+
+  A nonzero exit means the cron runtime still runs different code. The check covers the monitor and the queue, registry and source modules it calls, and confirms by the wrapper's `--check` dry start that the wrapper is this checkout's and starts the installed monitor.
+
+### Your first note
+
+With the model server running and the settings filled in:
+
+1. **Make a note.**
+
+   ```bash
+   python3 scripts/podnote.py "https://podcasts.apple.com/us/podcast/the-rest-is-science/id1853007888?i=1000791914284"
+   ```
+
+   Transcription runs at about seven times real time on the recommended minimum; writing the note takes a few minutes more. It ends with:
+
+   ```
+   NOTE: <PODNOTE_ROOT>/Podcasts/<Show>/<date> - <Episode>.md
+   STATUS: complete
+   ```
+
+2. **Check it against outside sources.**
+
+   ```bash
+   python3 scripts/podverify.py "<the note path printed after NOTE:>"
+   ```
+
+3. **Hands-off:** schedule the queue, [with any agent](#with-any-agent) or [with Hermes](#with-hermes).
 
 ## Usage
 
@@ -81,9 +254,9 @@ scripts/podnote.py "<url>" --force --retranscribe       # transcribe again (the 
 
 ### The queue
 
-podnote makes one episode per run. Hermes cron jobs, in script mode (no model, no cost), run everything around it:
+podnote makes one episode per run. Scheduled jobs (no agent and no model in the scheduler) run everything around it. The names are those of the [Hermes jobs](#with-hermes); any scheduler can run the same programs:
 
-| program | Hermes cron job | what it does |
+| program | scheduled job | what it does |
 | --- | --- | --- |
 | `scripts/podqueue.py` | `podcast-queue`, every 5 min | runs podnote on the next queued link, then the validation pass; one episode per tick; a chat message per finished or failed episode, silence otherwise |
 | `scripts/podmonitor.py` | `podcast-monitor`, at :07 and :37 | checks the followed shows on Apple and YouTube for new episodes and queues them |
@@ -118,7 +291,7 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
   - the model server unreachable, or failing mid-transcription (a part of the episode gets two tries; once the same part has failed both, the failure is final rather than the whole episode being transcribed again).
 
   Anything else (a removed video, a bad link, an incomplete note) is reported at once; the old note stays. Retries are silent.
-- **Long episodes** — a run stops podnote at 40 minutes (Hermes allows a script one hour), and transcription runs at about seven times real time, so an episode over about three hours needs several runs. A run stopped by the time limit that saved new work carries on at the next tick, up to six times, without counting as a failure.
+- **Long episodes** — a run stops podnote at 40 minutes (some schedulers, Hermes among them, allow a script one hour), and transcription runs at about seven times real time, so an episode over about three hours needs several runs. A run stopped by the time limit that saved new work carries on at the next tick, up to six times, without counting as a failure.
 - **Validation retries** — a failed pass is retried on its own 1, 3, 6 and 12 hours after its latest try: when the queue has nothing due, or on any tick once six hours late, so a busy queue cannot starve it. After the last try the note itself says "Not verified" in its verification log; a later check that succeeds replaces the line.
 - **Files** — `queue.txt` and `queue-state.json` are read-only exports of the store; `done.txt` and `failed.txt` are logs.
 - **Cache** — each episode's folder (`PODNOTE_CACHE/jobs/podcast-<id>/` or `youtube-<id>/`) keeps the transcript, part notes and records. The audio goes when the transcript is complete; the folder after `PODNOTE_KEEP_DAYS` days unused. At most once a day; queued episodes and the notes are never touched.
@@ -129,7 +302,7 @@ podnote makes one episode per run. Hermes cron jobs, in script mode (no model, n
 
 - **Holds** every show ever processed, keyed by its Apple show id, or `yt:<channel id>` for a show only on YouTube.
 - **Keeps** facts about the show only: folder, publisher, feed, sources, language, its own [ASR profile](#speech-models-asr-profiles) if any, Wikidata item, followers, hosts, name fixes, advertisers. Episodes are the notes in the show's folder.
-- **Corrections** go through Hermes: "hosts of X are A, B", "follow X", "X is in <language>", "link X = <channel link>".
+- **Corrections** go through your agent: "hosts of X are A, B", "follow X", "X is in <language>", "link X = <channel link>".
 - **Logged** in `shows-changes.log` and summarised in the weekly digest; `Shows.md` in the podcasts folder is a generated, read-only overview.
 
 **Hosts maintain themselves from evidence**, without approvals:
@@ -339,23 +512,22 @@ One installation can serve the admin (who owns the notes folder, the model serve
 
 **Where settings are read:**
 
-- **Under Hermes** — Hermes's own `.env` (`~/.hermes/.env`; in Docker `/opt/data/.env`), handed to the cron jobs. `SKILL.md` declares the keys it needs (`required_environment_variables`), so Hermes reports missing ones.
-- **Elsewhere** — `.env` in the skill folder, copied from `.env.example`, git-ignored, `chmod 600`. `scripts/settings.py` loads it and never overrides a variable already set, so the shell wins.
-- **Secrets** (`OMLX_SCRIPT_API_KEY`, `PODNOTE_API_KEY`, `PODNOTE_BRAVE_API_KEY`) belong only in that `.env`; the state files that name people (`users.json`, `app.sqlite3`) are written with mode 600.
+- **With Hermes** — the `.env` in Hermes's home folder (in Docker `/opt/data/.env`), handed to the cron jobs. From that file the skill itself reads only the lists of people Hermes lets in (`<PLATFORM>_ALLOWED_USERS`). `SKILL.md` declares the keys it needs (`required_environment_variables`), so Hermes reports missing ones.
+- **With any other agent, or none** — one file, copied from `.env.example`, `chmod 600`: `.env` in the skill folder (git-ignored), else `~/.podcast-knowledge/settings.env`, which an update of the skill leaves alone. `PODNOTE_ENV_FILE` names another. `scripts/settings.py` reads it, and a variable already set wins. Its values are not put into the environment, so the programs the skill starts do not inherit its keys from the file; what is already in the environment they do inherit.
+- **Secrets** (`PODNOTE_SERVER_KEY`, `PODNOTE_API_KEY`, `PODNOTE_BRAVE_API_KEY`) belong only in that file; the state files that name people (`users.json`, `app.sqlite3`) are written with mode 600.
 
 | variable | needed | default | meaning |
 | --- | --- | --- | --- |
-| `OMLX_BASE_URL` | required | `http://127.0.0.1:8000` | model server address (speech recognition, and the text model unless `PODNOTE_BASE_URL` is set) |
-| `OMLX_SCRIPT_API_KEY` | required | — | model server key for the skill's scripts; an oMLX API-only sub-key is enough, any non-empty value if your server has no auth. Under Hermes, `OMLX_API_KEY` stays Hermes's own (its speech and vision settings) and is not passed to scripts, so the skill does not read it |
+| `PODNOTE_SERVER_URL` | required | — | the model server for speech, and for text unless `PODNOTE_BASE_URL` is set ([Model servers](#model-servers)). Before 6.8: `OMLX_BASE_URL`, which still works |
+| `PODNOTE_SERVER_KEY` | if the server asks | — | its key; for oMLX an API-only sub-key is enough. Before 6.8: `OMLX_SCRIPT_API_KEY`, which still works. `OMLX_API_KEY` is Hermes's own and is never read |
 | `PODNOTE_ROOT` | required | `~/Notes` | the folder notes go under: any local folder (an Obsidian vault works well) |
 | `PODNOTE_CACHE` | recommended | `/var/tmp/podnote` | working folder per episode (transcript, part notes, records) |
 | `PODNOTE_STATE` | recommended | `/var/tmp/podnote-state` | the queue's store, show registry, monitor state, logs, locks and the ASR database |
-| `PODNOTE_VAD_RUNTIME` | recommended | `/var/lib/podnote/vad-runtime` | speech-detection venv and readiness record |
+| `PODNOTE_VAD_RUNTIME` | optional | `vad-runtime` in `PODNOTE_STATE` (`/var/lib/podnote/vad-runtime` where that exists) | speech-detection venv and readiness record |
 | `PODNOTE_CONTACT` | recommended | — | your e-mail address or URL, sent in the User-Agent to Wikipedia, Open Library and the others, as they ask of automated clients (raises their rate limits) |
 | `PODNOTE_YTDLP` | for YouTube | — | the yt-dlp program in its own venv |
-| `OMLX_ASR_MODEL` | optional | `Qwen3-ASR-1.7B-8bit` | speech-recognition model id |
-| `PODNOTE_MODEL` | optional | `gemma-4-26B-A4B-it-qat-4bit` | text model id |
-| `PODNOTE_BASE_URL`, `PODNOTE_API_KEY` | optional | — | a separate OpenAI-compatible server or hosted API for writing the notes |
+| `PODNOTE_MODEL` | recommended | `gemma-4-26B-A4B-it-qat-4bit` | the text model, as its server names it |
+| `PODNOTE_BASE_URL`, `PODNOTE_API_KEY` | optional | — | a separate server or hosted service for all text: notes, source checks, digests |
 | `PODNOTE_DIGEST_MODEL` | optional | — | `hermes`: the themes digest is written by the main model set in Hermes, and by the local one when that fails; unset: by the local one |
 | `PODNOTE_OPEN_URL`, `PODNOTE_VAULT` | optional | — | the page that opens Obsidian, and your vault's name: both are needed for a link to the digest's note in the chat |
 | `PODNOTE_BRAVE_API_KEY` | optional | — | web search (Brave Search API) for claim evidence and the names of cited books |
@@ -369,15 +541,46 @@ One installation can serve the admin (who owns the notes folder, the model serve
 
 ## Models
 
-| role | model on the 24 GB reference setup | setting |
+### Model servers
+
+The work is two standard requests: `POST /v1/audio/transcriptions` for speech, asking for `verbose_json`, and `POST /v1/chat/completions` for text. One server can do both, or use two. Before them the skill looks once at `/v1/models/status`, which only oMLX has (any other server should answer that it is not found), and at `/v1/models` for the speech model's name.
+
+| setting | what it is |
+| --- | --- |
+| `PODNOTE_SERVER_URL`, `PODNOTE_SERVER_KEY` | the server for speech, and for text too unless the next pair is set; the key only if the server asks for one |
+| `PODNOTE_BASE_URL`, `PODNOTE_API_KEY` | a separate server or hosted service for text: the notes, the source checks and the digests |
+| `PODNOTE_MODEL` | the text model, as that server names it |
+
+The addresses may end in `/v1` or not. Before 6.8 the first pair was `OMLX_BASE_URL` and `OMLX_SCRIPT_API_KEY`; those names still work, as a pair: a key is only ever sent to the address it was set with.
+
+| server | use it for | how far it was tested (January 2027) | settings and limits |
+| --- | --- | --- | --- |
+| [oMLX](https://github.com/jundot/omlx) | speech and text | whole episodes, daily | the reference. `PODNOTE_MODEL` is the model's folder name |
+| [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) | speech and text | single requests to version 1.2.7, with small stand-in models | start it with `--enable-audio`. It takes uploads up to 25 MB, so a long window is sent again as FLAC |
+| [mlx-audio](https://github.com/Blaizzy/mlx-audio) | speech | single requests to version 0.6.13 | fetches the speech model by itself. Its server does not pass the names hint to Qwen3-ASR, so the model gets no help spelling names |
+| [Ollama](https://ollama.com) | text | single requests to version 0.40.26 | set `OLLAMA_CONTEXT_LENGTH` to 32000 or more: a shorter context cuts off the themes step. It transcribes only with chat models that hear, which the skill does not use |
+| [mlx-lm](https://github.com/ml-explore/mlx-lm) | text | single requests to version 0.32.2 | `PODNOTE_MODEL` is the model it was started with |
+| [mlx-serve](https://github.com/ddalcu/mlx-serve) | speech and text | not run: its code and documentation were read, and the tests imitate its answers | needs the Qwen3-ASR model in its folder |
+
+The single requests ran on a processor without Apple's GPU, so they show that the server and the skill understand each other, not how fast or how well a model works.
+
+**What only oMLX adds.** It reports which models are loaded and loads and unloads them on request. The skill uses that to keep one model in memory at a time, so the two never compete for it, and to clear up after a stopped run. Any other server loads a model when it is asked and decides itself when to drop it: unless both fit in memory together, give the server a short idle time, so that one is dropped before the other loads.
+
+**Thinking is switched off,** because it took five times as long for no clear gain. Each server is told in the way it understands (`chat_template_kwargs`, and `reasoning_effort` for a local server other than oMLX). If `check_setup.py --try` says the text model answered with no text, the model thinks regardless: use another.
+
+### The reference models
+
+The recommended minimum is an Apple Silicon Mac with 24 GB of memory. It runs these two, and the times in this manual were measured on it:
+
+| role | model | setting |
 | --- | --- | --- |
 | speech recognition | `Qwen3-ASR-1.7B-8bit` by default; per language or show, an [ASR profile](#speech-models-asr-profiles) | `references/current/asr-profiles-v1.json`, `podshows.py asr` |
 | part notes, themes, summary, tags, validation | `gemma-4-26B-A4B-it-qat-4bit`: Google's quantisation-aware-trained 4-bit Gemma 4, a 26B mixture of experts with about 4B active parameters | `PODNOTE_MODEL` |
 
-**Why these two, on 24 GB** (only one model is loaded at a time; the text model peaks near 19 GB):
+**Why these two** (only one model is loaded at a time; the text model peaks near 19 GB):
 
 - **QAT over the plain 4-bit build** — on a six-episode comparison, about 1–2 garbled words against 6, and more of each episode kept in its themes, for about 30% more time.
-- **Mixture of experts over a dense 9B** — about five times faster, and more reliable at attributing arguments; a 12B Gemma also worked.
+- **Nothing smaller for the text** — the smaller text models tested did not write good enough notes. Against a dense 9B, this mixture of experts is also about five times faster and more reliable at attributing arguments.
 - **Sampling** — Gemma's own defaults (temperature 1.0, top_p 0.95, top_k 64); no presence or frequency penalty, which mangled repeated words; thinking off, which took about five times as long for no clear gain. The comment in `podnote.ask()` records each alternative.
 - **The 1.7B speech model** — leaves the memory to the text model, spells names well when told them, and takes the episode's language.
 
@@ -515,9 +718,129 @@ Every episode is processed in one stated language, recorded as `language` on the
 - **Sponsor phrases** — English and nine other languages.
 - **Shared scripts** — taken as their most common language, unless letters only another uses show.
 
+## Architecture
+
+The moving parts, and how one episode travels through them.
+
+### The pieces
+
+```mermaid
+flowchart TB
+    people(["You and the people you share with"])
+    chat["A chat app, or the agent itself"]
+    agent["Your agent"]
+    subgraph skill["podcast-knowledge"]
+        direction TB
+        queue["Queue and monitor"]
+        store[("Queue store<br/>queue · requests · messages")]
+        podnote["Note pipeline"]
+        verify["Validation pass"]
+    end
+    sources["Apple Podcasts · YouTube"]
+    models["Model server<br/>Qwen3-ASR · Gemma 4"]
+    refs["Wikipedia · Wikidata<br/>Open Library · OpenAlex · Brave"]
+    notes[("Notes folder")]
+
+    people --> chat --> agent --> queue
+    queue --- store
+    queue --> podnote --> verify
+    sources --> podnote
+    podnote <--> models
+    verify <--> models
+    verify --> refs
+    podnote --> notes
+    verify --> notes
+    store -. "note ready" .-> agent
+```
+
+| component | role | required |
+| --- | --- | --- |
+| the scripts (this repository) | queue, sources, transcription, synthesis, validation | yes |
+| model server | serves the speech-recognition and text models over an HTTP API | yes |
+| notes folder | where notes are written; any folder the scripts can write to | yes |
+| state and cache folders | the queue's store, show registry, monitor state and logs; transcripts and working files per episode | yes (two folders) |
+| speech-detection runtime | Silero VAD in its own small venv, built by `scripts/setup_vad.py`; the model is bundled | yes |
+| yt-dlp | resolves YouTube videos (in a venv of its own, with Node.js or Deno) | for YouTube |
+| an agent | takes what you ask and runs the scripts; [Hermes](https://hermes-agent.nousresearch.com) also runs the scheduled jobs and sends the messages to chat apps | optional |
+| web services | evidence for the validation pass | Wikipedia, Wikidata, Open Library, OpenAlex: no key; Brave Search: optional key |
+
+- **Placement** — the pieces can share one machine or be spread across a network: the agent and scripts on an always-on computer, the model server on a machine with a capable GPU or unified memory, the notes folder synced to your devices.
+- **No GPU for the scripts** — they download audio, cut it and move text.
+- **No agent needed** — the scripts run the same from a shell or any scheduler.
+
+### One episode, step by step
+
+```mermaid
+flowchart TD
+    link["Episode link<br/>Apple Podcasts or YouTube"] --> add{"Queue it?<br/>podqueue add"}
+    add -- "already in the library<br/>or queued, from either source" --> skip(["Not queued"])
+    add -- "language unclear" --> ask(["Ask the user<br/>which language"])
+    add -- "queued, language stated" --> resolve["Resolve and download<br/>source connector"]
+    resolve --> asr["Speech recognition<br/>~15-minute windows,<br/>told the language and the names"]
+    asr -- "names read back, too few words<br/>or a loop: once more<br/>without them; a loop or too few<br/>words: cut in pieces" --> asr
+    asr --> parts["Part notes<br/>~1,800 words each"]
+    parts -- "wrong language: ask again" --> parts
+    parts --> body["Themes, summary, tags"]
+    body --> check{"Note check"}
+    check -- "fails" --> keep(["Nothing written;<br/>the old note stays"])
+    check -- "passes" --> note[("Note")]
+    note --> verify["Validation pass<br/>names · works · quotes · claims"]
+    verify --> message(["Chat message"])
+```
+
+- **Resumable** — every stage keeps its results on disk; a stopped run (a timeout, the model server gone) resumes where it was, without redoing downloaded audio, transcribed windows or finished part notes.
+
+### Data model
+
+```mermaid
+flowchart TB
+    person["Person"] -- "follows" --> show["Show"]
+    person -- "asks for" --> episode["Episode"]
+    person -- "is sent" --> message["Message"]
+    show -- "is digested in" --> group["Digest group"]
+    show -- "is published on" --> source["Source<br/>Apple · YouTube"]
+    show -- "has" --> host["Host"]
+    source -- "is watched through" --> watch["Feed watch"]
+    show -- "publishes" --> episode
+    episode -- "waits as" --> queue["Queue entry"]
+    episode -- "is worked in" --> job["Job"]
+    episode -- "becomes" --> note["Note"]
+    episode -- "is covered by" --> digest["Digest entry"]
+    person -- "is sent" --> digest
+```
+
+| folder | holds | private |
+| --- | --- | --- |
+| state (`PODNOTE_STATE`) | people, shows, the queue's store, monitor state, logs, your `names.txt` | yes |
+| cache (`PODNOTE_CACHE`) | one working folder per episode, cleaned after `PODNOTE_KEEP_DAYS` | yes |
+| notes (`PODNOTE_ROOT`) | the notes: the only output meant to be read | yours |
+
+**Where each entity lives, one of what, and who writes it:**
+
+| entity | stored in | one entry is | written by | kept |
+| --- | --- | --- | --- | --- |
+| person | `users.json` (mode 600) | one person, by a short name (`robin`) | `podusers.py`, the agent, `users.current` for a newcomer | until removed |
+| identity | inside a person | one `platform:id`, normalised (every WhatsApp form becomes the number) | `podusers.py identity` | with the person |
+| show | `shows.json` | one show: its Apple show id, or `yt:<channel id>` | `podshows.py` | always (episodes are its notes) |
+| source | inside a show | one platform of one show | `podshows.py link`, `priority` | with the show |
+| host | inside a show | one person in one role on one show | the registry's evidence rules, or you (locked) | always; former hosts keep an end date |
+| queue entry | `app.sqlite3`, table `jobs` | one queued link (the episode's clean link) | `podqueue.py` | until made, failed or removed |
+| request | `app.sqlite3`, table `requests` | one time a person asked for an episode | `podqueue.py` | always; nothing prunes it yet |
+| message | `app.sqlite3`, table `outbox` | one message to one person | `podqueue.py` | always; nothing prunes it yet |
+| digest entry | `app.sqlite3`, table `digested` | one episode covered by one person's themes digest | `poddigest.py` | always; nothing prunes it yet |
+| confirmed name | `people.json` | one person a show has named, as a source spells them, with how they were misheard | `podverify.py` | the latest 400 a show |
+| digest group | `digests.json` | one set of shows with a digest of its own: name, days, time, days to skip, folder, knowledge folder, reader, tags | `poddigest.py group` | until you remove it |
+| feed watch | `monitor-state.json` | one watched feed, playlist or channel: the Apple show id, or `youtube:<playlist or channel id>` | `podmonitor.py` | while the show is followed |
+| job | `PODNOTE_CACHE/jobs/<job id>/` | one source copy of an episode: `podcast-<id>` or `youtube-<id>` | `podnote.py`, `podverify.py` | `PODNOTE_KEEP_DAYS` after last use |
+| ASR window | `asr-state.sqlite3` | one transcription window of a job | the transcription layer | with the job |
+| note | `PODNOTE_ROOT/PODNOTE_NOTES_DIR/<show>/<date> - <title>.md` | one episode; other copies go to `<state>/superseded-notes/` | `podnote.py`, `podverify.py` | yours |
+| digest note | `PODNOTE_ROOT/PODNOTE_NOTES_DIR/_Digests/<date> - <group> digest.md` | one group's latest episodes | `poddigest.py` | yours |
+
+- **Phone numbers and chat ids** live only in `users.json`; never in a note, `Shows.md` or a log.
+
 ## Data definitions
 
-The README's [data model](../README.md#data-model) shows the entities and where they live; this is every field.
+The [data model](#data-model) shows the entities and where they live; this is every field.
 
 ```mermaid
 erDiagram
@@ -740,7 +1063,7 @@ python3 -m pip install -r requirements-dev.txt
 python3 -m pytest -q tests
 ```
 
-- **Expected** — a line such as `279 passed, 9 skipped`.
+- **Expected** — no failures; the exact count grows with each release.
 - **Skipped tests** — need the speech-detection runtime or `ffmpeg`, and run once those are installed.
 - **On every push** — `.github/workflows/tests.yml` runs the suite, including the speech runtime.
 
@@ -759,7 +1082,7 @@ python3 -m pytest -q tests
 - **Attribution** — no speaker diarization, so fast exchanges are a best guess (see [Who said what](#who-said-what)).
 - **Transcribed names and quotes** — before the note, the vocabulary check fixes misspelled names it is confident of (a heuristic: rarely, a different person with a name close to a listed one and never spelled right can be changed to the listed name); the validation pass corrects what external sources confirm; the rest stays as transcribed. The raw transcript keeps what the speech model wrote.
 - **Coverage** — the finished note keeps about 80% of the subjects the part notes record; minor tangents drop out.
-- **Inverted claims** — small models occasionally invert one (X opposing something they proposed). The note has no timestamps; the part notes in the job folder show roughly where each point came from. Treat the note as a reading aid rather than a record.
+- **Inverted claims** — the text model occasionally inverts one (X opposing something they proposed). The note has no timestamps; the part notes in the job folder show roughly where each point came from. Treat the note as a reading aid rather than a record.
 - **Cross-source match** — a heuristic; `--force` overrides it.
 - **YouTube** — can change at any time; the weekly yt-dlp update narrows the gap but cannot close it, and heavy use from one address could meet more bot checks.
 - **Models after a crash** — the speech model stays loaded between windows and a finished synthesis session unloads every model; if a run crashes between the two, the queue unloads what it left (`model_arbiter.reconcile()`), but a crashed run started by hand needs that call by hand.
@@ -808,11 +1131,11 @@ scripts/notes.py                reading a note's properties and the notes' UTC f
 scripts/web.py                  the polite HTTP client for reference APIs (User-Agent, pauses, Retry-After)
 scripts/files.py                the one atomic writer: text, bytes, JSON
 scripts/languages.py            episode language: codes, names, detection
-scripts/podqueue.py             the queue in front of podnote (Hermes cron)
+scripts/podqueue.py             the queue in front of podnote (scheduled)
 scripts/poddigest.py            the themes digests: planned from the notes, written from the transcripts
 scripts/explain.py              a digest's plain-English boxes, from your own reference notes (local model only)
 scripts/store.py                the queue's SQLite store: jobs, requests, outbox, digest entries
-scripts/podmonitor.py           followed shows (Apple and YouTube) -> new episodes -> queue (Hermes cron)
+scripts/podmonitor.py           followed shows (Apple and YouTube) -> new episodes -> queue (scheduled)
 scripts/podshows.py             show registry: hosts, links, language, followers, fixes, advertisers; Shows.md
 scripts/podsearch.py            queue a show's episodes whose titles match a phrase
 scripts/podverify.py            external validation of names, works, quotes and claims
@@ -828,7 +1151,7 @@ scripts/verify_prompts.py       the prompts the validation pass sends
 scripts/notecheck.py            the basic note check (when the notes folder has no standard of its own)
 scripts/podfetch.py             Apple Podcasts URL -> RSS -> audio URL
 scripts/audio_acquisition.py    bounded download with address guards (whole, or in checked ranges)
-scripts/ytdlp_update.py         weekly yt-dlp upgrade, download test and rollback (Hermes cron)
+scripts/ytdlp_update.py         weekly yt-dlp upgrade, download test and rollback (scheduled)
 scripts/podcast_vad.py          Silero VAD command line, run in its own venv
 scripts/podcast_asr.py          windowing policy and ASR merge
 scripts/podcast_transcription.py  ASR orchestration, resumable per window, names-context checks
@@ -840,7 +1163,8 @@ scripts/omlx_request.py         one ASR window -> /v1/audio/transcriptions (run 
 scripts/asr_profiles.py         which speech model an episode gets (per language and show), and how it is asked
 scripts/vocab_check.py          the vocabulary check of a finished transcript, and its name fixes
 scripts/contracts.py            JSON schema validation for the ordered transcript
-scripts/settings.py             loads .env into the environment
+scripts/settings.py             one setting: the environment first, then .env
+scripts/check_setup.py          what is ready for the first note and what is missing
 scripts/setup_vad.py            builds the speech-detection runtime and its readiness record
 hermes/                         the Hermes cron wrappers (copy to ~/.hermes/scripts/; --check for a dry start)
 references/                     window and state policies, JSON schemas, agent procedures

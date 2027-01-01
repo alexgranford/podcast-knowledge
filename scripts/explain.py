@@ -13,11 +13,8 @@ figure that is in none of its sources, the episode's story told again, a questio
 """
 from __future__ import annotations
 
-import ipaddress
 import re
-import socket
 import sys
-import urllib.parse
 from pathlib import Path
 from time import monotonic
 
@@ -142,13 +139,9 @@ Write one line: FITS or DOES NOT FIT, then a dash and the reason in at most 20 w
 
 
 def private(base_url: str) -> bool:
-    """This address is on this machine or the local network: every address its name stands for."""
-    host = urllib.parse.urlparse(base_url).hostname or ""
-    try:
-        found = {item[4][0].split("%", 1)[0] for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)} if host else set()
-    except (OSError, UnicodeError):
-        return False
-    return bool(found) and not any(ipaddress.ip_address(address).is_global for address in found)
+    """This address is on this machine or the local network."""
+    import omlx_client
+    return omlx_client.local(base_url)
 
 
 def body(text: str) -> str:

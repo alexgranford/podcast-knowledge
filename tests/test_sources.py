@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import audio_acquisition
@@ -159,7 +161,8 @@ class YouTubeFactsTests(unittest.TestCase):
             self.assertTrue(podqueue.plain_reason(str(error)).startswith(("YouTube", "yt-dlp")), str(error))
 
     def test_without_ytdlp_youtube_is_off_and_links_are_refused(self):
-        with mock.patch.dict("os.environ", {"PODNOTE_YTDLP": ""}):
+        with pytest.MonkeyPatch.context() as environment:
+            environment.setenv("PODNOTE_YTDLP", "")
             with self.assertRaisesRegex(sources.SourceError, "switched off"):
                 youtube.ytdlp(["--version"])
             with tempfile.TemporaryDirectory() as directory, mock.patch.object(podqueue, "STATE", Path(directory)):

@@ -20,7 +20,8 @@ from typing import BinaryIO
 
 # The local VAD is offline. Suppress ONNX Runtime's host-fingerprint telemetry
 # probe before importing its native module.
-os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+if not os.environ.get("ORT_DISABLE_TELEMETRY"):
+    os.putenv("ORT_DISABLE_TELEMETRY", "1")      # read by the native module, not by Python
 
 import numpy as np
 import onnxruntime as ort

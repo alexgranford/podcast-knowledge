@@ -87,9 +87,9 @@ def test_a_figure_from_nowhere_is_written_again(folder):
 
 @pytest.mark.parametrize("address, inside", [("192.168.1.9", True), ("127.0.0.1", True), ("100.80.0.2", True), ("93.184.216.34", False)])
 def test_only_a_server_on_the_local_network_is_private(address, inside):
-    with mock.patch.object(explain.socket, "getaddrinfo", return_value=[(0, 0, 0, "", (address, 0))]):
+    with mock.patch("omlx_client.socket.getaddrinfo", return_value=[(0, 0, 0, "", (address, 0))]):
         assert explain.private("https://models.example/v1") is inside
-    with mock.patch.object(explain.socket, "getaddrinfo", side_effect=OSError):
+    with mock.patch("omlx_client.socket.getaddrinfo", side_effect=OSError):
         assert explain.private("https://models.example/v1") is False
 
 

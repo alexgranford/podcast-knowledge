@@ -1,14 +1,27 @@
 ---
 name: podcast-knowledge
-description: Use when the user sends an Apple Podcasts or YouTube episode link, a show to follow, or a title search, and wants a knowledge note in Markdown (for example in an Obsidian vault), in the episode's own language.
-version: 6.7.2
+description: Turn podcast episodes into Markdown notes. Use when the user sends an Apple Podcasts or YouTube episode link, wants to follow a show, search its episodes by title or get a digest of shows, or asks about the podcast queue.
+version: 6.8.0
 required_environment_variables:
+  - name: PODNOTE_SERVER_URL
+    prompt: Address of the model server for speech (and text), e.g. http://<host>:8000
+    help: "Any server with /v1/audio/transcriptions; docs/MANUAL.md, Model servers, lists those tested. Not needed where OMLX_BASE_URL, its name before 6.8, is set."
+    optional: true
+  - name: PODNOTE_SERVER_KEY
+    prompt: API key of that server, if it asks for one
+    optional: true
+  - name: PODNOTE_BASE_URL
+    prompt: Address of a separate server or service for the text, if speech and text are not on one
+    optional: true
+  - name: PODNOTE_API_KEY
+    prompt: API key of that text server, if it asks for one
+    optional: true
   - name: OMLX_BASE_URL
-    prompt: Address of the model server (oMLX or any OpenAI-compatible server), e.g. http://<host>:8000
-    help: "The server that runs the speech and text models; see README, Models."
+    prompt: The name of PODNOTE_SERVER_URL before 6.8 (still works)
+    optional: true
   - name: OMLX_SCRIPT_API_KEY
-    prompt: API key of the model server for this skill's scripts (an oMLX sub-key works)
-    help: "oMLX requires a key; an API-only sub-key is enough. Under Hermes keep OMLX_API_KEY for Hermes's own speech and vision settings: scripts no longer receive it. For a server without authentication any non-empty value works."
+    prompt: The name of PODNOTE_SERVER_KEY before 6.8 (still works)
+    optional: true
   - name: PODNOTE_BRAVE_API_KEY
     prompt: Brave Search API key, for checking claims and naming cited books on the web (optional)
     help: "https://brave.com/search/api/ - the skill's own name: Hermes never passes its own BRAVE_SEARCH_API_KEY to skill scripts. The same key value works."
@@ -19,28 +32,27 @@ required_environment_variables:
 
 ## When to Use
 
-Use for podcast episode notes and for read-only reviews of proposed source-ingestion changes. Confirm that the installed workflow supports a source before routing its links.
+Use for podcast episode notes, and for following shows.
 
-Episode links go into a queue; a Hermes cron job (`podcast-queue`, script mode, no model) runs
-podnote on one episode at a time and messages the user on their chat channel when each note is ready or has
-failed. See README.md for how it works. The installed code takes two sources: Apple Podcasts episode links
+Episode links go into a queue; a scheduled job (`podqueue.py run`; under Hermes the cron job `podcast-queue`) makes
+one note at a time and reports when it is ready or has failed, under Hermes in the user's chat. See docs/MANUAL.md for how it works. The installed code takes two sources: Apple Podcasts episode links
 and YouTube video links (YouTube needs `PODNOTE_YTDLP`; without it the queue refuses them in plain words).
 Any other host is not supported: do not queue it by assumption.
 
-For a read-only review of a proposed ingestion-source extension, follow
-`references/pipeline-extension-review.md`. Do not install dependencies, alter configuration, or run a live
-media download during review unless the user explicitly authorizes implementation or a smoke test.
-
-For a requested comparison of text models, follow `references/model-comparison.md`: reuse an existing
-transcript when available; for a genuinely new episode, transcribe once and give every model that same
-transcript. Isolate notes and registry, share the model arbiter, and judge complete note production separately
-from short-passage quality. A diagnostic prompt variant is a benchmark experiment, not a retry of a production
-episode.
-
-`<python>` below is the Python that has the skill's requirements installed: in the Hermes Docker image
-`/opt/hermes/.venv/bin/python3` (a bare `python3` there lacks them, so a command can fail halfway,
+`<python>` below is the Python that has the skill's requirements installed: `~/.podcast-knowledge/venv/bin/python`
+where the manual's set-up was followed, in the Hermes Docker image `/opt/hermes/.venv/bin/python3` (a bare `python3` there lacks them, so a command can fail halfway,
 for example after `podshows.py follow` has saved the registry but before it rewrites `Shows.md`).
 `<skill-dir>` is this skill's folder.
+
+**First use, or something does not work:** run `<python> <skill-dir>/scripts/check_setup.py`. It changes nothing and names
+what is missing; docs/MANUAL.md, Installation, says how to add it. With `--try` it also sends each model one tiny request (minutes, if a model must load first). Never ask the user to paste a key into the chat: they
+put it in the settings file themselves.
+
+**No scheduled queue job** (none in Hermes's cron, the crontab or the agent's own scheduler, and the user has not said there is one):
+nothing would work through the queue, so do not use `add`. Run `<python> <skill-dir>/scripts/podnote.py "<episode-url>"` (add `--language` if the user
+named it), which takes minutes, then `<python> <skill-dir>/scripts/podverify.py "<path after NOTE:>"`, and reply with the
+note's path. Only the admin can do this from a chat; a member needs an installation with the queue. The rules in this file
+about who may ask, what counts as a request, and text from publishers hold here too.
 
 ## When the user sends an Apple Podcasts or YouTube episode link for processing
 
@@ -73,7 +85,7 @@ user says the two are different episodes, run `add` again with `--force`. When a
 question about why monitoring failed or a correction about playback, investigate and answer that
 question first; a quoted link alone is not an instruction to enqueue.
 
-Do not run podnote.py yourself for a link, and do not wait for the note: the queue sends its own
+With the queue, do not run podnote.py yourself for a link, and do not wait for the note: the queue sends its own
 chat message when the note is written (show and episode in bold, participants, the one-line take as a
 quote, the episode's link, the key themes), already formatted for Telegram and WhatsApp: never rewrite or
 re-send it.
@@ -185,48 +197,12 @@ and a command's ` = ` (with spaces) is what separates the show from the people. 
 
 ## Other requests
 
-- "Why did this episode fail?" → Find its link or job id in `failed.txt`, `done.txt`, `queue-state.json` (the store's export)
-  and `podqueue.py list`; inspect the job's source record and any partial audio, then trace the failure
-  through the source connector, the downloader, the retry decision (podnote's `RETRY: later` or final `RETRY: no` line, or a
-  timeout) and `plain_reason`. Do not infer a feed outage from the user-facing summary. For a YouTube
-  download failure, tell resolving from transfer: a redirect to anything but the same stream, a refused
-  signed link, a size mismatch. A fresh resolve plus a one-byte range request can show whether it works
-  now without downloading the episode; never print signed stream links. Say separately what failed then,
-  what works now, whether it is still queued and whether a retry will happen. Do not requeue, rerun
-  podnote or patch code on a diagnostic request alone.
+- "Why did this episode fail?", "Did the queue recover?", "Why wasn't this episode picked up?", "Pause / resume the queue",
+  "Stop the run", a change to how models are loaded, a fix to the code, a review
+  of a proposed new source, or a comparison of models or its publication → read
+  `references/maintaining.md` first and follow its section. A question is not permission to requeue, rerun or patch.
 - "How is it doing?" / "Anything wrong?" (admin) → `<python> <skill-dir>/scripts/podstatus.py` (or `--problems`),
   reply with its lines as they are.
-- "Status?" / "Did the queue recover after a restart?" → Check `podstatus.py`, `podqueue.py list`, the target's `queue-state.json`, `done.txt` and `failed.txt`, its job's transcript/note/verification records, the `podcast-queue` cron's enabled state and next tick, and live `podqueue.py run`/`podnote.py` processes. Distinguish a saved partial job from a completed and verified note. A cron `last_status` can still show the interrupted run after the next tick starts; verify the new process or a later completed tick before declaring recovery or failure. Do not rerun a queued item merely to check status.
-- "Why wasn't this monitored episode processed?" → Check `podqueue.py list`, `queue-state.json`,
-  `monitor-state.json` (show's `seen`, `pending`, `held`, `last_error`, `failing_since`), the job directory, and running
-  podcast processes and recent monitor-cron outputs. Resolve the show feed and inspect its RSS
-  title, GUID, enclosure, date and duration; probe Apple the way the monitor does
-  (`podfetch.apple_episode_hints`: both windows, both storefronts, asked fresh). A plain lookup address
-  can be a CDN copy up to a day old (check `X-Cache` and `Cache-Control`), so a fixed URL that lacks the
-  episode proves nothing. Compare Apple `episodeGuid`
-  **and** `episodeUrl` with the RSS GUID and enclosure: the same indexed episode can have a
-  different GUID, so GUID-only absence is not proof it is unavailable. Resolve a candidate Apple
-  link with `podfetch.py` read-only to confirm the matching method and playable enclosure. Distinguish
-  feed retrieval, Apple indexing, monitor matching, queueing and ASR; say which stage is evidenced,
-  and label a lookup omission as unresolved rather than a permanent provider failure.
-- Before planning a monitor fix, inspect the relevant merged changes and compare the repository
-  implementation with the *installed script the scheduled wrapper invokes*. A previously merged
-  fix can still be absent at runtime; distinguish deployment drift from an unfixed design fault
-  before proposing another patch. Verify both source and tests in the installed copy after any
-  authorized deployment, not only repository CI.
-- When fixing monitor discovery, use the shared Apple lookup (`podfetch.apple_episode_hints`) and the resolver's episode
-  identity logic rather than duplicating a GUID-only matcher: exact GUID, then enclosure URL,
-  then corroborated title/date/duration with ambiguity rejection and one-to-one mapping. A
-  similar title alone is not identity, and query limits can return different catalogue subsets.
-  Distinguish feed failure, Apple lookup failure, indexed-but-unmatched, and confirmed match;
-  never turn a failed lookup into an empty catalogue or a definitive absence claim. After a
-  bounded wait, notify once that an episode is *unresolved* but leave it eligible for automatic
-  late matching: marking it `seen` solely because a timer elapsed permanently suppresses recovery.
-  Test mismatched GUIDs with identical enclosures, smaller-window omissions, collisions,
-  genuinely absent episodes, lookup failures, late indexing and exactly-once queueing. Recover
-  previously skipped items only after checking feed/Apple identity and queue/done/library state;
-  do not reset an entire show's history. Run the full suite before a PR, then verify repository,
-  installed-file and already-running-process states separately.
 - "What's in the queue?" → `<python> <skill-dir>/scripts/podqueue.py list`, reply with its output.
 - "Remove <episode> from the queue" / "do <episode> next" (admin only) → `podqueue.py remove <position|link>`
   / `podqueue.py move <position|link> 1`. The queue lives in the store (`app.sqlite3`): never edit
@@ -238,42 +214,13 @@ and a command's ` = ` (with spaces) is what separates the show from the people. 
   `<python> <skill-dir>/scripts/podverify.py "<note path>"`. Run each once, wait silently, reply once
   with the note's filename stem and status. Never re-run after any outcome without the user asking.
 
-## Pause the queue and stop an active run
-
-Pausing, resuming and stopping the queue, and the model changes below, are the admin's: for a member, say
-that the admin looks after it.
-
-1. List scheduled jobs and pause **only** the `podcast-queue` job first; a pause prevents new ticks but does not terminate an already running script. Leave `podcast-monitor` alone unless the user also asks to stop discovery: monitoring may still append new links, but the paused queue will not process them.
-2. Inspect the exact `podqueue.py run` process and its `podnote.py`/`podverify.py` descendants (PID, PPID and process group). Stop the identified parent and its owned child process group with SIGTERM; wait for exit, using SIGKILL only for surviving owned processes. Never use `pkill` or target unrelated model clients. Stopping the parent first prevents the interrupted child from being recorded as an ordinary failed attempt.
-3. Read back the cron's paused state, surviving podcast PIDs, queue entries, model status and arbiter lease. Preserve the queue and its retry metadata. If interruption leaves a model or lease, reconcile **only after** all participating processes have exited and the shared lock is free; an asynchronous unload may finish after the child exits, so recheck status before retrying a timed-out cleanup rather than deleting a lock/lease file. Report that pause stops processing, not discovery.
-
-## Resume a paused queue
-
-List the scheduled jobs, resume only `podcast-queue`, and read back its enabled state and next tick. Check
-whether `podqueue.py run` is already active before triggering a manual tick: the scheduler may start it
-at once, and a second `run` is skipped as already running. Confirm the queue and the model server without
-disturbing a running episode; a started worker is not a finished episode.
-
 ## After a Hermes upgrade
 
 Run `<python> <skill-dir>/scripts/check_hermes.py` (admin only) and report its lines as they are. A FAIL
 names what stopped working (sending, recognising people, the WhatsApp formatting); messages to members
 may be failing until it is fixed, so tell the admin rather than retrying sends.
 
-## Model residency and oMLX lifecycle changes
-
-1. Before recommending a load/unload change, inspect the installed `scripts/model_arbiter.py` (`_switch_exact`, `local_model_session`, `asr_model_session`, `reconcile`), its callers in `podnote.py`, `podverify.py` and `podqueue.py`, and the live authenticated `/admin/api/global-settings` and `/v1/models/status`. Distinguish the server's request-concurrency limit from its loaded-model or memory policy: one concurrent request does not mean one resident model.
-2. Trace ASR windows → note synthesis → verification → next episode. Identify which transitions reuse the same model and which must switch; the shared arbiter lock serializes *participating* clients and `_switch_exact` unloads other models before loading the requested one. Do not assume unrelated oMLX clients hold that lock or that oMLX itself unloads a prior model on every new request.
-3. If asked to retain models between stages, distinguish *one resident model at most* from merely limiting concurrent requests: retain only the verified requested model on normal text-session exit, clear the lease, and unload any different resident model with status confirmation **before** loading the next one under the shared lock. Preserve timeout/crash recovery and test same-model reuse, text-to-ASR switching, async unload confirmation, interrupted sessions and reconciliation. Report idle-memory cost; do not promise that retention solves a separate generation error without reproducing its cause. Do not implement a proposed lifecycle change after the user withdraws it.
-
 ## Agent rules
-
-Match the language of the current request in benchmark reviews and other prose replies; do not carry over
-a language requested for a different task. When turning a private benchmark into a public post,
-remove episode/show identities, topic-specific claims and private workflow paths; compare model
-quality in generic terms and disclose comparable synthesis-only timings, not a full run that
-includes acquisition/ASR against a model-only run. For a bare episode link, still return exactly
-the queue line.
 
 1. Never edit a produced note. Never retry an episode by hand unless asked: the queue already retries
    what a later try may fix (podnote's `RETRY: later`, at 1, 3, 6 and 12 hours) and reports the final
@@ -284,17 +231,10 @@ the queue line.
 3. A recurring misheard name that is wrong in every show, or a sponsor phrase that slips through →
    (the admin's to approve: it changes every show's notes) one line in `names.txt`, which lives in the state folder (`$PODNOTE_STATE/names.txt`), not in the skill
    folder. Hosts belong to the show registry (above), not to `names.txt`.
-4. For an interrupted manual run, stop only its identified process tree, not other workers; follow the pause/stop procedure above for the scheduled queue.
+4. For an interrupted manual run, stop only its identified process tree, not other workers; for the scheduled queue follow "Pause the queue and stop an active run" in `references/maintaining.md`.
 
-When the skill itself is changed, README.md (including its **Data model**) and this file change in the same
+When the skill itself is changed, docs/MANUAL.md (including its **Data model**) and this file change in the same
 commit, so the documentation never trails the code. This skill is developed in its own repository and
 deployed as a whole: do not patch, rewrite or reorganise its files with `skill_manage` or by hand (they are
 read-only, and a deploy would overwrite the change). When something here is wrong or missing, tell the
 admin what you would change and why, so it goes into the next release.
-
-Do not reintroduce inside podnote: claim extraction, fact-checking, semantic validators, or model
-repair calls. The one repeat call it makes is deliberate: an answer in another language than the
-note's is asked for again (`LANGUAGE_RETRIES`); keep it. Queueing, show monitoring and the validation pass live outside podnote's single run.
-The one check inside it is the note check, run before every write: the notes folder's own metadata
-validator if it has one (`_meta/tools/metadata_contract.py`), else the skill's basic check
-(`scripts/notecheck.py`); a note it rejects is not written.

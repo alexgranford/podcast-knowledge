@@ -183,7 +183,7 @@ class PlainReasonTests(unittest.TestCase):
         self.assertEqual("Apple has not listed this episode yet.", say("Apple episode 1 was not returned for show 2; ..."))
         self.assertEqual("The model ran out of room writing section 3 (0:24:17).",
                          say("note incomplete: section 3 (0:24:17): length"))
-        self.assertEqual("Hermes is missing the Python package jsonschema.", say("ModuleNotFoundError: No module named 'jsonschema'"))
+        self.assertEqual("The Python package jsonschema is missing.", say("ModuleNotFoundError: No module named 'jsonschema'"))
         self.assertEqual("Something new went wrong", say("Traceback\nSomething new went wrong"))
 
 

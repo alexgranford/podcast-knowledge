@@ -2,6 +2,31 @@
 
 Each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [6.8.0] - 2027-01-01
+
+### Added
+
+- **Any standard model server on Apple Silicon.** Speech needs `/v1/audio/transcriptions` and text `/v1/chat/completions`; one server can do both, or two share the work. Differences are settled for you: what the model is called, a 25 MB upload limit, answers without times, and how thinking is switched off. The manual says which servers were tried and how far. oMLX keeps its extras: the skill loads and unloads its models.
+- **`PODNOTE_SERVER_URL` and `PODNOTE_SERVER_KEY`** replace `OMLX_BASE_URL` and `OMLX_SCRIPT_API_KEY`, which still work. A key is needed only where the server asks for one.
+- **`scripts/check_setup.py`** names what is ready and what is missing, and with `--try` sends each model one tiny request. It never prints a key.
+- **Any agent that reads `SKILL.md`.** The manual has a set-up for agents other than Hermes, with the queue and followed shows on `cron` or any scheduler, and `SKILL.md` says what to do without a queue.
+- **Settings in `~/.podcast-knowledge/settings.env`** are read when the skill folder has no `.env`. Skill installers replace the folder at each update, and a `.env` in it was lost.
+
+### Changed
+
+- **`hermes skills install alexgranford/podcast-knowledge/` works.** Hermes's install scan refused the skill: the manual gave the path of Hermes's secrets file, and the code and tests handled the whole environment in several places.
+- **The takeaway says one specific thing.** The sentence under the participants, which is also the quote in the chat message, used to name every subject.
+- **A separate text server now does all the text:** the source checks used the speech server's text model even when `PODNOTE_BASE_URL` was set.
+- **The settings file's values are no longer put into the environment,** where the programs the skill starts inherited them. What the shell or Hermes sets is still inherited.
+- **The README is short,** with a real example. Installation, architecture and the data model moved to the manual, and maintenance in `SKILL.md` to `references/maintaining.md`.
+- **The speech-detection folder** is by default inside `PODNOTE_STATE`; `/var/lib/podnote/vad-runtime` is still used where it exists.
+
+### Fixed
+
+- **A text server address ending in `/v1`,** as the example in `.env.example` did, was asked at `/v1/v1/…` and never answered.
+
+**After updating, run `scripts/setup_vad.py` once:** `podcast_vad.py` changed, and transcription stops until its readiness record matches.
+
 ## [6.7.2] - 2026-12-21
 
 ### Fixed
@@ -205,7 +230,7 @@ Fixes from an independent review of 6.5.0. No new settings. On upgrade, delete `
 
 ## [6.0.0] - 2026-11-03
 
-YouTube as a second source, every episode in its own language, several people on one installation, and crash-safe bookkeeping. See [What's new in 6.0](README.md#whats-new-in-60).
+YouTube as a second source, every episode in its own language, several people on one installation, and crash-safe bookkeeping.
 
 [Unreleased]: https://github.com/alexgranford/podcast-knowledge/compare/v6.5.0...HEAD
 [6.5.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.4.0...v6.5.0

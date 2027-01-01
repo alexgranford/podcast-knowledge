@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Authenticated oMLX model status and exclusive load/unload, used by the model arbiter."""
+"""oMLX only: model status and exclusive load/unload, used by the model arbiter."""
 
 from __future__ import annotations
 
-import os
 import time
 import urllib.parse
 
 import requests
 
 import omlx_client
+import settings as project_settings
 
-TEXT_MODEL = os.environ.get("PODNOTE_MODEL", "gemma-4-26B-A4B-it-qat-4bit")
+TEXT_MODEL = project_settings.get("PODNOTE_MODEL", "gemma-4-26B-A4B-it-qat-4bit")
 ASR_MODEL = "Qwen3-ASR-1.7B-8bit"
 ASYNC_UNLOAD_TIMEOUT = 120
 UNLOAD_POLL_INTERVAL = 1

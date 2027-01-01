@@ -75,11 +75,11 @@ import sources  # noqa: E402
 import store  # noqa: E402  (the queue, requests and outbox)
 import users  # noqa: E402
 
-STATE = Path(os.environ.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
-CACHE = Path(os.environ.get("PODNOTE_CACHE", "/var/tmp/podnote"))
-KEEP_DAYS = int(os.environ.get("PODNOTE_KEEP_DAYS", "30"))   # an episode's transcript and working files
-ROOT = Path(os.environ.get("PODNOTE_ROOT", str(Path.home() / "Notes")))
-EPISODES = Path(os.environ.get("PODNOTE_NOTES_DIR", "Podcasts"))
+STATE = Path(settings.get("PODNOTE_STATE", "/var/tmp/podnote-state"))
+CACHE = Path(settings.get("PODNOTE_CACHE", "/var/tmp/podnote"))
+KEEP_DAYS = int(settings.get("PODNOTE_KEEP_DAYS", "30"))   # an episode's transcript and working files
+ROOT = Path(settings.get("PODNOTE_ROOT", str(Path.home() / "Notes")))
+EPISODES = Path(settings.get("PODNOTE_NOTES_DIR", "Podcasts"))
 PODNOTE = HERE / "podnote.py"
 PODVERIFY = HERE / "podverify.py"
 RETRY_HOURS = (1, 3, 6, 12)            # after the first failure; a fifth failure is final
@@ -456,13 +456,17 @@ def finish(url: str, queue: list[str], state: dict) -> None:
         store.save_queue(db, queue, state)
 
 
+# The queue's work is not a chat's: every HERMES_SESSION_* variable is removed before the command starts
+# (-p: bash runs no start-up file first).
+WITHOUT_CHAT = ["bash", "-p", "-c", 'unset ${!HERMES_SESSION_@}; exec "$@"', "podqueue"]
+
+
 def run_owned(command: list[str], timeout: int) -> tuple[int, str] | None:
     """Run a command in its own process group; on timeout the whole group (its ASR and model requests
     included) is stopped. Returns (exit code, combined output), or None after a timeout."""
     import signal
-    worker = {name: value for name, value in os.environ.items() if not name.startswith("HERMES_SESSION_")}
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                               errors="replace", start_new_session=True, env=worker)   # the queue's work, not a chat's
+    process = subprocess.Popen([*WITHOUT_CHAT, *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                               errors="replace", start_new_session=True)
     try:
         output, _ = process.communicate(timeout=timeout)
         return process.returncode, output or ""
@@ -704,7 +708,7 @@ PLAIN_REASONS = [                                   # the failure in plain words
     (r"note incomplete: (.+?): length", lambda m: f"The model ran out of room writing {m.group(1)}."),
     (r"note incomplete: (.+)", lambda m: f"Part of the note failed: {m.group(1)}."),
     (r"metadata check: (.+)", lambda m: f"The note failed the metadata check ({m.group(1)})."),
-    (r"No module named '([^']+)'", lambda m: f"Hermes is missing the Python package {m.group(1)}."),
+    (r"No module named '([^']+)'", lambda m: f"The Python package {m.group(1)} is missing."),
     (r"[Aa]udio (?:download|server)[^;]*", lambda m: f"The audio could not be downloaded ({m.group(0).strip()})."),
     (r"feed|RSS|HTTP (\d{3})", lambda m: "The podcast's feed could not be read."),
 ]
