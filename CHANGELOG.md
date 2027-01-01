@@ -14,7 +14,6 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 ### Changed
 
-- **`hermes skills install alexgranford/podcast-knowledge/` works.** Hermes's install scan refused the skill: the manual gave the path of Hermes's secrets file, and the code and tests handled the whole environment in several places.
 - **The takeaway says one specific thing.** The sentence under the participants, which is also the quote in the chat message, used to name every subject.
 - **A separate text server now does all the text:** the source checks used the speech server's text model even when `PODNOTE_BASE_URL` was set.
 - **The settings file's values are no longer put into the environment,** where the programs the skill starts inherited them. What the shell or Hermes sets is still inherited.
@@ -23,6 +22,7 @@ Each release, newest first. The format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- **`hermes skills install alexgranford/podcast-knowledge/` passes Hermes's install scan,** which stopped at harmless wording and at settings read in a way it does not accept.
 - **A text server address ending in `/v1`,** as the example in `.env.example` did, was asked at `/v1/v1/…` and never answered.
 
 **After updating, run `scripts/setup_vad.py` once:** `podcast_vad.py` changed, and transcription stops until its readiness record matches.
