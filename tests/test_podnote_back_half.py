@@ -653,6 +653,19 @@ class StampAndPathTests(unittest.TestCase):
 
 class RegistryRoleTests(unittest.TestCase):
 
+    def test_a_placeholder_is_never_a_host(self):
+        rest = "\n\nA takeaway.\n\nA paragraph."
+        for name in ("Not known", "Unknown host", "The host", "Host 1", "Unnamed speaker", "Unbekannt", "Inconnu"):
+            self.assertEqual("A takeaway.\n\nA paragraph.", podnote.only_people(f"**Participants:** **{name}** (host){rest}"))
+            self.assertEqual(f"**Participants:** **Ruth Calder** (guest, historian){rest}",
+                             podnote.only_people(f"**Participants:** **{name}** (host), **Ruth Calder** (guest, historian){rest}"))
+        for line in ("**Participants:** **Unity Host-Lee** (host)", "**Participants:** **Ann Lee** (host), **Okafor** (guest)."):
+            self.assertEqual(line + rest, podnote.only_people(line + rest))
+        for line in ("**Participants:** Marie Dupont (host), Jean Martin (guest)", "**Participants:** **Na** (guest), **Ruth Calder** (host)"):
+            self.assertEqual(line + rest, podnote.only_people(line + rest))      # no bold, or a short name: left alone
+        self.assertEqual("**Participants:** Jean Martin (guest)" + rest,
+                         podnote.only_people("**Participants:** **Not known** (host), Jean Martin (guest)" + rest))
+
     def test_registry_hosts_are_labelled_hosts_and_a_single_host_is_named(self):
         summary = "**Participants:** **Noam Weissman** (guest), **Ann Lee** (guest, historian)\n\nA paragraph."
         self.assertTrue(podnote.registry_roles(summary, ["Noam Weissman"]).startswith(
@@ -754,6 +767,21 @@ class ModelOutputDriftTests(unittest.TestCase):
         self.assertIn("Cosmos", section)
         self.assertIn("Occam's razor", section)
         self.assertNotIn("untagged", section)
+
+    def test_labels_repeated_inside_an_entry_do_not_reach_the_note(self):
+        section = podnote.references_section([
+            "[idea] Third Rome [idea] Philotheus used this for the city's role",
+            "[idea] sortition [idea] — choosing officials by lot",
+            '[idea] Article 128 [quote] "Article 128 — mentioned on changing the constitution',
+            "[work] [book] [work] *Okafor's book — cited on the harbour",
+            "[work] Harbour [Law] Review — cited on tides",
+            '[idea] Liberty [quote] "Liberty begins with duty" — said by the guest',
+            '[work] [quote] "The decks are covered with visitors from the shore" — Gilbert'])
+        self.assertNotRegex(section, r"(?i)\[(work|idea|quote|book)\]")
+        for line in ("- Third Rome \u2014 Philotheus used this for the city's role", "- sortition — choosing officials by lot",
+                     "- Article 128 — mentioned on changing the constitution", "- Okafor's book — cited on the harbour", "- Harbour [Law] Review — cited on tides", '- Liberty — "Liberty begins with duty" — said by the guest'):
+            self.assertIn(line, section.splitlines())
+        self.assertIn('"The decks are covered', section.split("### Quotes")[1])
 
 
 class PromoLineTests(unittest.TestCase):

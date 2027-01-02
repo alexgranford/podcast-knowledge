@@ -1,7 +1,7 @@
 ---
 name: podcast-knowledge
 description: Turn podcast episodes into Markdown notes. Use when the user sends an Apple Podcasts or YouTube episode link, wants to follow a show, search its episodes by title or get a digest of shows, or asks about the podcast queue.
-version: 6.8.0
+version: 6.8.1
 required_environment_variables:
   - name: PODNOTE_SERVER_URL
     prompt: Address of the model server for speech (and text), e.g. http://<host>:8000

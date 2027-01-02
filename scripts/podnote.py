@@ -521,7 +521,10 @@ def ask(base_url: str, headers: dict, prompt: str, max_tokens: int, system: str 
         "chat_template_kwargs": {"enable_thinking": False}, **omlx_client.no_thinking(base_url, headers),
     })
     response.raise_for_status()
-    choice = response.json()["choices"][0]
+    answer = response.json()
+    if not answer.get("choices"):                     # a server can report a failure in an answer marked as good
+        raise RuntimeError(f"the model server gave no answer: {answer.get('error') or answer}"[:300])
+    choice = answer["choices"][0]
     text = (choice["message"].get("content") or "").strip()
     text = re.sub(r"^```(?:markdown)?\s*|\s*```$", "", text).strip()
     return text, str(choice.get("finish_reason"))
@@ -607,6 +610,8 @@ def apply_names(text: str, fixes: dict | None = None, language: str | None = Non
 # The "**References:**" label line; anything after its colon is the first entry.
 REFS_SPLIT = re.compile(r"(?im)^[ \t*_#>-]*references[ \t*_]*(?::[ \t*_]*|$)")
 TAG = re.compile(r"^\[(work|idea|quote)\]\s*", re.I)
+LABEL = re.compile(r"\[((?i:work|idea|quote)|book|film|series|song|paper|article|report|law)\]\s*")     # never "[Law] Review"
+LABELS = re.compile(rf"^(?:\*?{LABEL.pattern})+")
 
 
 def split_references(notes: str) -> tuple[str, list[str]]:
@@ -637,6 +642,20 @@ def split_entry(text: str) -> list[str]:
     return re.split(r"\s[-\u2013\u2014]\s", text, maxsplit=1)
 
 
+def unlabelled(text: str) -> str:
+    """A reference entry without the working labels the model repeats inside it ("Third Rome [idea] Philotheus
+    wrote…"): a label between the name and what is said about it becomes the dash it stands for."""
+    words = lambda part: set(re.findall(r"\w+", part.lower()))
+    said = re.search(f"\\s*\\[quote\\]\\s*([{QUOTE_OPEN}][^–—]*?)(?=\\s[-–—]\\s)", text, re.I)
+    if said and text[:said.start()].strip():
+        name = text[:said.start()]                              # the name once more in quotation marks goes; other words stay
+        text = name + ("" if words(said[1]) - {"the", "a", "an"} <= words(name) else f" — {said[1]}") + text[said.end():]
+    label = LABEL.search(text)
+    if label and text[:label.start()].strip() and text[label.end():].strip() and len(split_entry(LABEL.sub("", text))) < 2:
+        text = f"{text[:label.start()].strip()} \u2014 {text[label.end():].strip()}"
+    return re.sub(r"\s{2,}", " ", LABEL.sub("", text)).strip()
+
+
 def references_section(entries: list[str]) -> str:
     """## References from the parts' tagged works, ideas and quotes, in episode order, without asking a
     model. Untagged bullets are dropped, and so is anything the part note says came from an advert.
@@ -647,7 +666,10 @@ def references_section(entries: list[str]) -> str:
         tag = TAG.match(entry)
         if not tag:
             continue
-        text = entry[tag.end():].strip()
+        labels = LABELS.match(entry).group(0)                # "[work] [quote] …": the last one is meant
+        kind = re.findall(r"\[(work|idea|quote)\]", labels.lower())[-1]
+        text = entry[len(labels):].strip()
+        text = unlabelled(text[1:] if text.count("*") == 1 and text.startswith("*") else text)
         about = split_entry(text)
         if len(about) == 2 and ADVERT_REFERENCE.search(about[1]):
             continue                                       # an advert read out in the episode, not a citation
@@ -655,9 +677,9 @@ def references_section(entries: list[str]) -> str:
         if not key or key in seen:
             continue
         seen.add(key)
-        if tag.group(1).lower() == "work":
+        if kind == "work":
             works.append(text)
-        elif tag.group(1).lower() == "idea":
+        elif kind == "idea":
             ideas.append(text)
         elif len(about[0].split()) >= 4:
             quotes.append(text)
@@ -1219,14 +1241,14 @@ def synthesise(root: Path, base_url: str, headers: dict, origin: dict | None = N
     summary = call("summary", SUMMARY_PROMPT.format(
         show=metadata.get("show", ""),
         hosts=", ".join(present) if present else (f"not named in the notes (the show's hosts: {', '.join(host_list)})"
-                                                    if host_list else "not known"),
+                                                    if host_list else NO_HOSTS),
         episode=metadata.get("episode", ""), description=description, language=language, themes=themes),
         round(SUMMARY_MAX_TOKENS * scale))
     first = summary.lstrip().split("\n", 1)[0]
     if summary and first.startswith("**") and not first.startswith("**Participants:**"):
         summary = "**Participants:** " + summary.lstrip()       # the model dropped the label, kept the names
 
-    summary = registry_roles(summary, regular + cohosts)
+    summary = registry_roles(only_people(summary), regular + cohosts)
     # hosts and guests as properties, so the Properties panel and the Podcasts base can use them
     people = re.findall(r"\*\*([^*]+)\*\*\s*\(([^)]*)\)", summary.lstrip().split("\n", 1)[0])
     host_names = [name.strip() for name, role in people if "host" in role.lower()]
@@ -1305,6 +1327,28 @@ def source_link(metadata: dict) -> str:
 
 THE_HOST = re.compile(r"\b([Tt])he host('s)?\b(?!\s+(?:country|countries|nation|city|team|government|family|"
                       r"club|venue|site|server|body|cell|population|state))")
+
+
+NO_HOSTS = "no name is known for them, so leave them out of the line; with no guests either, leave the line out"
+NOT_A_NAME = re.compile(r"(?:the |an? )?(?:name )?(?:not (?:known|named|given|stated|identified)|unknown|unnamed|unidentified|"
+                        r"anonymous|n/a|none|hosts?|co-?hosts?|guests?|speakers?|presenters?|narrators?)"
+                        r"(?: (?:hosts?|co-?hosts?|guests?|speakers?|presenters?|\d+))?|"
+                        r"unbekannt|inconnue?|desconocid[oa]|sconosciut[oa]|desconhecid[oa]|onbekend|nieznan[ya]|"
+                        r"неизвест\w+|невідом\w+", re.I)
+
+
+def only_people(summary: str) -> str:
+    """The Participants line without the placeholders a model writes when it was given no host's name
+    ("**Not known** (host)"); they would become the note's hosts. With nobody left, the line goes."""
+    first, _, rest = summary.lstrip().partition("\n")
+    if not first.startswith("**Participants:**"):
+        return summary
+    line = re.sub(r"\*\*([^*]+)\*\*(?:\s*\([^)]*\))?,?\s*",
+                  lambda m: "" if NOT_A_NAME.fullmatch(m[1].strip()) else m[0], first.removeprefix("**Participants:**"))
+    if line == first.removeprefix("**Participants:**"):
+        return summary
+    line = line.strip().rstrip(",")
+    return f"**Participants:** {line}\n{rest}" if re.search(r"\w", line) else rest.lstrip()
 
 
 def registry_roles(summary: str, hosts: list[str]) -> str:

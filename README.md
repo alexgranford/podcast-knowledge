@@ -17,9 +17,36 @@ npx skills add alexgranford/podcast-knowledge -g
 
 This command works with agents that support [Agent Skills](https://agentskills.io), such as Claude Code, Codex and Cursor. [Hermes](https://hermes-agent.nousresearch.com) has [its own command](#install).
 
-[Example](#example) · [How it works](#how-it-works) · [Requirements](#requirements) · [Install](#install) · [Schedules](#schedules-and-messages) · [Limits](#limits) · [Privacy](#privacy) · [Manual](docs/MANUAL.md)
+[What you get](#what-you-get) · [Examples](#examples) · [How it works](#how-it-works) · [Requirements](#requirements) · [Install](#install) · [Schedules](#schedules-and-messages) · [Limits](#limits) · [Privacy](#privacy) · [Manual](docs/MANUAL.md)
 
-## Example
+## What you get
+
+The skill saves notes, digests and a list of your shows in your own folder. They are Markdown files, which open in any text editor.
+
+| output | what it gives you | when | example |
+| --- | --- | --- | --- |
+| **Episode note** | one episode: a summary, the arguments and who made them, checked claims, and the books, ideas and quotes | you send a link, or a show you follow has a new episode | [The death of Captain Cook](examples/notes/history-captain-cook.md) |
+| **Show digest** | one show over a period: what its episodes argued, by theme | on the days you choose, or as a preview when you ask | [The Reinsurance Podcast, December 2026](examples/digests/channel-the-reinsurance-podcast.md) |
+| **Topic digest** | several shows on one subject, in one note arranged by theme | on the days you choose, or as a preview when you ask | [Insurance and reinsurance](examples/digests/topic-insurance.md) |
+| **Message** | the takeaway and themes of a new note, or the headlines of a digest | the note or digest is ready | [the recording below](#examples) |
+| **List of shows** | every show you follow or have notes from, with its hosts, how many episodes you have notes for and the latest of them | kept up to date in `Shows.md` | |
+
+A digest is written from episodes that already have notes. You choose its shows and its days; the default is every Monday. Notes for new episodes and regular digests need [the scheduled jobs](#schedules-and-messages). Messages in a chat app also need Hermes.
+
+### Inside an episode note
+
+| part | what it tells you | see one |
+| --- | --- | --- |
+| **Summary** | who took part, the main takeaway in one sentence, and a short paragraph on the episode | [Why we like staring into fire](examples/notes/science-staring-into-fire.md#why-do-we-like-staring-into-fire) |
+| **Key themes** | the arguments, grouped by subject, with the person who made each one where the transcript shows it | [Was Cook taken for a god?](examples/notes/history-captain-cook.md#the-divinity-debate-in-hawaii) |
+| **Claims checked** | up to six factual claims, marked as supported or disputed, with links to the sources. Claims without enough evidence are left out | [A disputed figure about AI datasets](examples/notes/technology-open-source-ai.md#claims-checked) |
+| **References** | the books, films, papers and ideas mentioned, why they came up, and quotes from the episode | [The books behind a Napoleon interview](examples/notes/history-napoleon.md#books) |
+
+### Inside a digest
+
+Each theme has a heading that states the point, a short summary, and the reasoning and disagreements behind it, with links to the episodes. A list of the episodes comes last. [See one theme](examples/digests/topic-ai-and-work.md#the-debate-over-ai-agent-utility-jarvis-like-revolution-or-expensive-niche).
+
+## Examples
 
 <p align="center">
   <picture>
@@ -28,9 +55,30 @@ This command works with agents that support [Agent Skills](https://agentskills.i
   </picture>
 </p>
 
-This 57-minute episode of *The Rest Is Science* took about 7 minutes from link to checked note. The recording skips the wait and shortens the list of themes.
+This 57-minute episode of *The Rest Is Science* took about 7 minutes from link to checked note. The recording skips the wait and shortens the list of themes. [Read the full note](examples/notes/science-staring-into-fire.md).
 
-**[Read the full note](docs/example-note.md)** as the skill wrote it.
+**Episode notes**
+
+| subject | note | episode | what to look at |
+| --- | --- | --- | --- |
+| Technology | **[Hugging Face's CEO on open-source AI](examples/notes/technology-open-source-ai.md)** | [All-In, 54 min](https://podcasts.apple.com/gb/podcast/id1502871393?i=1000809182331) | a claim the note marks as disputed: the guest says science datasets grew fivefold in a year, and his company's report says that new ones rose by about 80%. The two may not measure the same thing |
+| Technology | **[How AI is changing jobs](examples/notes/technology-ai-and-jobs.md)** | [Nate B. Jones, 17 min](https://podcasts.apple.com/gb/podcast/id1877109372?i=1000805098992) | three statistics checked against published surveys, reports and news, with links |
+| Insurance | **[Preparing for a $170bn catastrophe year](examples/notes/insurance-catastrophe-losses.md)** | [The Reinsurance Podcast, 11 min](https://podcasts.apple.com/gb/podcast/id1609086676?i=1000792028052) | a short trade interview whose main figure matches the published report |
+| Politics | **[American liberty, with Os Guinness](examples/notes/politics-american-liberty.md)** | [John Anderson, 1h 05m](https://podcasts.apple.com/gb/podcast/id1370741457?i=1000800192312) | one person's argument, kept as theirs |
+| Politics | **[Is Britain moving back towards Europe?](examples/notes/politics-britain-and-europe.md)** | [TRIGGERnometry, 12 min](https://podcasts.apple.com/gb/podcast/id1375568988?i=1000805054495) | claims about a bill, with links to the bill and its explanatory notes |
+| History | **[The death of Captain Cook](examples/notes/history-captain-cook.md)** | [The Rest Is History, 1h 16m](https://podcasts.apple.com/gb/podcast/id1537788786?i=1000802944463) | two anthropologists who disagree about how Hawaiians saw Cook |
+| History | **[Napoleon, with Andrew Roberts](examples/notes/history-napoleon.md)** | [TRIGGERnometry, 2h 02m](https://podcasts.apple.com/gb/podcast/id1375568988?i=1000793701968) | a two-hour interview, with the books it mentions |
+| Science | **[Why we like staring into fire](examples/notes/science-staring-into-fire.md)** | [The Rest Is Science, 57 min](https://podcasts.apple.com/us/podcast/id1853007888?i=1000791914284) | the note in the recording above |
+
+**Digests**
+
+| kind | digest | covers | what to look at |
+| --- | --- | --- | --- |
+| One show | **[The Reinsurance Podcast, December 2026](examples/digests/channel-the-reinsurance-podcast.md)** | 5 episodes in a month | a month of one show in seven themes, each linked to its episode |
+| Topic | **[Insurance and reinsurance](examples/digests/topic-insurance.md)** | 11 episodes of 6 shows in 30 days | themes from AI and reinsurance capital to aviation and space, with a label on the one that draws on two shows |
+| Topic | **[AI and work](examples/digests/topic-ai-and-work.md)** | 8 episodes of 2 shows in 5 days | a working week of daily shows, including where speakers disagree |
+
+These were made by Gemma 4 26B on a Mac, and their wording has not been edited. They contain the speakers' opinions and some mistakes. [About the examples](examples/README.md#read-them-with-care) says what to watch for.
 
 ## How it works
 

@@ -222,6 +222,7 @@ def test_themes_are_planned_from_the_notes_and_written_from_their_own_transcript
                                           "### One\nSUMMARY: Line one [E1]. A fact. Up 7%.\nTEXT:\nFirst section.",
                                           "**SUMMARY:** Line two.\n\n**TEXT:**\n\nBoth say so. [E2, E1]")
     assert "note 1" in plan and "note 2" in plan and "spoken" not in plan
+    assert "starts with the name of whoever holds it" in plan                 # an accusation is never a bare heading
     assert "spoken one" in first and "spoken two" not in first and "Brief one." in first and "- Two" in first
     assert "spoken one" in second and "spoken two" in second and "[E1, E2]" in second
     assert text == "### One\n> Line one. A fact.\nFirst section. [E1]\n\n### Two\n> Line two.\nBoth say so. [E2, E1]"
@@ -253,6 +254,12 @@ def test_too_long_transcripts_are_left_out(monkeypatch):
     monkeypatch.setattr(poddigest, "TRANSCRIPTS", 1)
     _, prompts = drafted("### One\nBrief. [E1, E2]", "Point.")
     assert "spoken" not in prompts[1] and "note 1" in prompts[1] and "TRANSCRIPT\n" not in prompts[1]
+
+
+def test_transcripts_the_server_has_no_memory_for_are_left_out_of_that_theme(capsys):
+    text, prompts = drafted("### One\nBrief. [E1]\n### Two\nBrief. [E2]", RuntimeError("memory limit"), "Point.", "Other.")
+    assert "spoken one" in prompts[1] and "spoken" not in prompts[2] and "note 1" in prompts[2] and "spoken two" in prompts[3]
+    assert "### One\nPoint. [E1]" in text and "memory limit" in capsys.readouterr().err
 
 
 def test_hermes_main_model_writes_only_when_asked_and_the_local_one_takes_over(monkeypatch, capsys):
@@ -739,3 +746,61 @@ def test_review_a_folder_outside_the_notes_folder_never_stops_a_digest(monkeypat
     text = answer(1)
     boxes, why = poddigest.background(text, 1, {"knowledge": "Lib"})
     assert boxes == [None] and why
+
+
+@pytest.mark.parametrize("answer", [
+    "SUMMARY: <box> Prices fell 5%. Ann Lee expects more. </box>\nTEXT:\n<box>\nDemand is weak.\n</box>\n\n- **Cost** — It is < 3%.",
+    "SUMMARY: BOX Prices fell 5%. Ann Lee expects more.\nTEXT:\nBOX\nDemand is weak.\n\n- **Cost** — It is < 3%.",
+    "SUMMARY: Box: Prices fell 5%. Ann Lee expects more.\nTEXT:\nBox:\nDemand is weak.\n\n- **Cost** — It is < 3%.",
+    "SUMMARY: [!NOTE] Prices fell 5%. Ann Lee expects more.\nTEXT:\n> Demand is weak.\n>\n> - **Cost** — It is < 3%.",
+    "SUMMARY:\n> [!NOTE]\n> Prices fell 5%. Ann Lee expects more.\nTEXT:\n<p>Demand is weak.</p>\n\n<ul>\n<li>**Cost** — It is < 3%.</li>\n</ul>",
+    "SUMMARY: <Prices fell 5%. Ann Lee expects more.>\nTEXT:\n┌──────┐\n| Demand is weak. |\n└------┘\n\n- **Cost** — It is < 3%.",
+    'SUMMARY: <div style="border: 1px solid">Prices fell 5%. Ann Lee expects more.</div>\nTEXT:\nDemand is weak.\n\n- **Cost** — It is < 3%.',
+])
+def test_layout_the_model_made_up_is_taken_out_and_the_words_stay(answer):
+    box, text = poddigest.parts(answer, "Prices fell 5%. It is < 3%.")
+    assert box == "> Prices fell 5%. Ann Lee expects more.\n"
+    assert text == "Demand is weak.\n\n- **Cost** — It is < 3%."
+
+
+def test_episode_marks_stay_out_of_the_titles():
+    episodes = [{"title": "One"}, {"title": "Two"}]
+    answer = "### Rates will fall E1, E2\nAnn says so. [E1, E2]\n\n### Category E is next [E2]\nBen says so. [E2]"
+    assert [title for title, _, _ in poddigest.planned(answer, episodes)] == ["Rates will fall", "Category E is next"]
+    product = "### Everyone pays for Plan E5\nAnn says so. [E1, E2]"
+    assert poddigest.planned(product, episodes)[0][0] == "Everyone pays for Plan E5"
+
+
+@pytest.mark.parametrize("name, span, said", [("Insurance", None, "Insurance podcasts: week to 4 January 2027"),
+                                              ("The Tide Podcast", 31, "The Tide Podcast: 31 days to 4 January 2027"),
+                                              ("Insurance", 1, "Insurance podcasts: Monday 4 January 2027")])
+def test_a_digest_is_named_after_its_group_and_period(name, span, said):
+    group = {"name": name, "days": ["Mon"], **({"span": span} if span else {})}
+    assert poddigest.heading(group, datetime(2027, 1, 4, 7, tzinfo=timezone.utc)) == said
+
+
+@pytest.mark.parametrize("answer, said", [
+    (">5% of policies expired.", ">5% of policies expired."), ("BOX shares rose.", "BOX shares rose."),
+    ("> Quoted.\n>\n> More.", "Quoted.\n\nMore."), (">[!NOTE] Mind this.", "Mind this."),
+    ("<tr><td>2025</td><td>171</td></tr>", "2025 171"), ("<p>One.</p><p>Two.</p>", "One.\nTwo.")])
+def test_tidying_never_takes_or_joins_words(answer, said):
+    assert poddigest.tidy(answer) == said
+
+
+def test_the_text_may_start_on_the_line_of_its_label():
+    for label in ("TEXT: ", "**TEXT:** ", "**TEXT**: ", "TEXT\n"):
+        box, text = poddigest.parts(f"SUMMARY: Owners sell within years.\n\n{label}Adam explains why.\n\n- **Dale** \u2014 sold.", "")
+        assert (box, text) == ("> Owners sell within years.\n", "Adam explains why.\n\n- **Dale** \u2014 sold."), label
+
+
+def test_a_server_failure_in_a_good_answer_is_named(monkeypatch):
+    import omlx_client
+    import podnote
+
+    class Answer:
+        def raise_for_status(self): pass
+        def json(self): return {"error": {"message": "prompt too long"}}
+    monkeypatch.setattr(podnote.requests, "post", lambda *a, **k: Answer())
+    monkeypatch.setattr(omlx_client, "no_thinking", lambda *a: {})
+    with pytest.raises(RuntimeError, match="prompt too long"):
+        podnote.ask("http://server", {}, "hello", 10)

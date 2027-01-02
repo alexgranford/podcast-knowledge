@@ -38,6 +38,8 @@ from pathlib import Path
 from time import monotonic
 from zoneinfo import ZoneInfo
 
+import requests
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
@@ -221,12 +223,13 @@ END OF THE MATERIAL.
 Above are notes on {count} podcast episode(s), each with an id such as E1. Plan a briefing for a busy expert who will not hear them.
 
 Choose {themes} themes. Write each as:
-### <a title that makes a specific claim a reader could disagree with>
+### <a title that makes a specific claim. An opinion, a forecast or a criticism starts with the name of whoever holds it, for example "Okafor: the harbour tax hides the port's losses"; only an event or a figure that nobody disputes goes without a name>
 <Two or three sentences: the point, who makes it, and the questions, cases and figures the full text should go into.> [<ids>]
 
 - Each ### heading in an episode's notes is one of its main subjects. Every one of them must have a place in a theme; where a separate segment has its own speaker, it gets its own theme.
 - One idea per theme, and no idea in two. Most themes come from one episode, and that is fine.
 - When two episodes answer the same question, that is ONE theme with both ids, above all when their answers are opposite: the title then states the disagreement. Never give the two sides a theme each.
+- A title is read as fact, so a claim nobody is named for must be one. Two speakers who disagree are both named.
 - Order them by how much they matter to the reader. Leave out sponsors and small talk.
 {style}
 
@@ -248,13 +251,13 @@ SUMMARY: <one paragraph of two or three sentences, 40 to 65 words in all>
 TEXT:
 <the text>
 
-The summary stands in a box at the top, for a reader who may read nothing else:
+The summary is shown first, for a reader who may read nothing else:
 - It condenses the whole theme to its one major point or outcome, with the key figures that carry it and who it comes from. It is not a list of everything in the section: what does not serve the major point is left out.
 - Its first sentence, at most 30 words, gives that point or outcome itself. It also stands alone under the title on a phone screen: it carries the title's claim on with the reason, the consequence or the figure that proves it, rather than saying it again. Never open with a side detail, a survey score, a background figure or the scene.
 - Where people disagree on the point, it says so. Copy figures exactly.
 
-The text stands right below that box, and the reader has just read it:
-- It goes on from the summary and does not say the same again: no sentence, figure or example of the summary is told a second time, in the same words or others. It gives what the box cannot: why, how it works, the case or story in detail, the other points made, the objection, the conditions, what it means in practice.
+The text comes right after the summary, and the reader has just read that:
+- It goes on from the summary and does not say the same again: no sentence, figure or example of the summary is told a second time, in the same words or others. It gives what the summary cannot: why, how it works, the case or story in detail, the other points made, the objection, the conditions, what it means in practice.
 - To build on a fact in the summary, refer to it in a few words and add what is new. Decide first which points go in which part; a point that needs explaining belongs in the text, and the summary then leaves it out.
 - Up to about {words} words, easy to scan. Open with a short paragraph of one to three sentences. An argument, a story or a chain of reasoning goes on in short paragraphs.
 - Whenever three or more things stand side by side, set them as a bulleted list instead of packing them into a paragraph: several people's positions, figures, cases, steps, conditions or causes. One point per bullet, one or two sentences, opening with a bold label of a few words ("- **Higher retentions** — …"). About half of such sections have a list; a section that is one story or one argument has none. Never write only bullets, and never force a story into them.
@@ -268,7 +271,7 @@ The text stands right below that box, and the reader has just read it:
 - If a claim is listed as disputed by a fact check, say so or leave it out.
 {style}
 {citing}
-Write only the two parts: no heading, no bold outside the text's bullet labels, no closing summary."""
+Write only the two parts: no heading, no bold outside the text's bullet labels, no closing summary, and no HTML tags, tables, frames or quote marks (">") around the text."""
 
 CITING = "- End every paragraph of the text with the ids of the episodes it draws on in square brackets, for example [{ids}].\n"
 
@@ -298,7 +301,12 @@ def planned(answer: str, episodes: list[dict]) -> list[tuple[str, str, list[int]
     """[(title, what it is about, episode numbers)] of the first phase. An episode the plan passed over
     gets a theme of its own, so none is lost."""
     _, themes = read_answer(answer, len(episodes))
-    plan = [(title, CITED.sub("", text).strip(), cited(text)) for title, text in themes]
+
+    def unmarked(title: str, numbers: list[int]) -> str:
+        """The title without the ids at its end, when they are the theme's own ("Microsoft 365 E5" stays)."""
+        marks = re.search(r"\s+E\d+(?:\s*,\s*E\d+)*$", title)
+        return title[:marks.start()] if marks and {int(n) for n in re.findall(r"E(\d+)", marks[0])} <= set(numbers) else title
+    plan = [(unmarked(CITED.sub("", title), cited(text)), CITED.sub("", text).strip(), cited(text)) for title, text in themes]
     used = {number for _, _, numbers in plan for number in numbers}
     return plan + [(item["title"], "the main point of this episode", [number])
                    for number, item in enumerate(episodes, 1) if number not in used]
@@ -314,10 +322,19 @@ def draft(ask, episodes: list[dict]) -> str:
     for title, brief, numbers in plan:
         full = 0 < sum(len(episodes[number - 1]["transcript"].split()) for number in numbers) <= TRANSCRIPTS
         ids = ", ".join(f"E{number}" for number in numbers)
-        given = material(episodes, numbers, full)
-        box, text = parts(ask(THEME.format(material=given, sources=WITH_TRANSCRIPTS if full else NOTES_ONLY,
-                                           outline=outline, title=plain(title), brief=brief, words=max(120, round(words / len(plan), -1)), style=STYLE,
-                                           citing=CITING.format(ids=ids) if len(numbers) > 1 else ""), 2000), given)
+
+        def theme(transcripts: bool) -> tuple[str, str]:
+            given = material(episodes, numbers, transcripts)
+            return parts(ask(THEME.format(material=given, sources=WITH_TRANSCRIPTS if transcripts else NOTES_ONLY,
+                                          outline=outline, title=plain(title), brief=brief, words=max(120, round(words / len(plan), -1)), style=STYLE,
+                                          citing=CITING.format(ids=ids) if len(numbers) > 1 else ""), 2000), given)
+        try:
+            box, text = theme(full)
+        except (RuntimeError, OSError) as error:               # the transcripts can be more than the server has memory for
+            if not full or isinstance(error, (requests.ConnectionError, requests.Timeout)):
+                raise
+            print(f"written from the notes alone ({plain(title)}): {error}", file=sys.stderr)
+            box, text = theme(False)
         if not text:
             raise DigestError(f"the model wrote nothing for a theme ({plain(title)})")
         if len(numbers) == 1 or not cited(text) or not set(cited(text)) <= set(numbers):
@@ -326,12 +343,33 @@ def draft(ask, episodes: list[dict]) -> str:
     return "\n\n".join(sections)
 
 
+TAGS = re.compile(r"</?(?:box|div|p|ul|ol|br|span|b|i|em|strong|table|tbody|thead|tr|td|th|summary|text|blockquote|section)\b[^<>\n]*>", re.I)
+
+
+def tidy(answer: str) -> str:
+    """The answer without layout the model made up (HTML, frames, tables, callouts): only paragraphs and
+    bulleted lists belong in a section. The words are never changed."""
+    text = re.sub(r"(?i)[ \t]*</li>", "", re.sub(r"(?im)^[ \t]*<li\b[^<>\n]*>[ \t]*", "- ", answer))
+    text = re.sub(r"(?i)</t[dh]>[ \t]*(?=<t[dh]\b)", " ", text)                # cells and lines on one line stay apart
+    text = re.sub(r"(?i)(?:<br\b[^<>\n]*>|</(?:p|div|tr)>)(?=[ \t]*\S)", "\n", text)
+    text = TAGS.sub("", text)
+    text = re.sub(r"(?m)^[ \t]*(?:>(?:[ \t]+|(?=>|$|\[!)))+", "", text)       # a quoted or called-out paragraph, not ">5%"
+    text = re.sub(r"(?m)^(SUMMARY:[ \t]*)?\[![A-Za-z]+\][-+]?[ \t]*", r"\1", text)
+    text = re.sub(r"(?m)^[ \t]*[-+|=\u2500-\u257f]{3,}[ \t]*$", "", text)     # the edges of a frame or a table
+    text = re.sub(r"(?m)^[ \t]*[|\u2502][ \t]*|[ \t]*[|\u2502][ \t]*$", "", text)
+    text = re.sub(r"(?m)^(SUMMARY:[ \t]*)?(?:(?:BOX|Box):[ \t]*|BOX[ \t]*$)", r"\1", text)
+    text = re.sub(r"(?m)^(SUMMARY:[ \t]*)BOX[ \t]+", r"\1", text)
+    text = re.sub(r"(?m)^(SUMMARY:[ \t]*)?<(?=[A-Z])", r"\1", text)
+    text = re.sub(r"(?m)(?<=[.!?])>[ \t]*$", "", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
 def parts(answer: str, given: str) -> tuple[str, str]:
     """(the summary as one quoted line, the text) of a section. They are written together so that the text does
     not repeat the box. A sentence with a figure that is nowhere in the material is left out of the box. An
     answer without the two parts is all text."""
-    answer = re.sub(r"(?m)^#+ .*\n?", "", answer).strip()
-    found = re.match(r"\W*SUMMARY\W*[ \n](.+?)\n\W*TEXT\W*(?:\n|$)(.*)", answer, re.S)
+    answer = tidy(re.sub(r"(?m)^#+ .*\n?", "", answer))
+    found = re.match(r"\W*SUMMARY\W*[ \n](.+?)\n\W*TEXT\b(?:\W*(?:\n|$)|[ \t]*[:*_]+[:*_ \t]*)(.*)", answer, re.S)
     if not found:
         return "", re.sub(r"(?m)^\W*(?:SUMMARY|TEXT)\b\W*", "", answer).strip()
     known = explain.figures(given)
@@ -541,9 +579,13 @@ def split(heading: str, blocks: list[str]) -> list[str]:
 # ---------------------------------------------------------------- the note
 
 def heading(group: dict, until: datetime) -> str:
-    """What a digest is called: by its week when there is one a week, else by its day."""
+    """What a digest is called: by its week when there is one a week, else by its day. A preview of another
+    period says how many days it covers."""
     local = until.astimezone(ZONE)
-    return f"{group['name']} podcasts: {'week to' if len(group['days']) == 1 else f'{local:%A}'} {local.day} {local:%B %Y}"
+    name = group["name"] if re.search(r"podcast", group["name"], re.I) else f"{group['name']} podcasts"
+    days = group.get("span") or (7 if len(group["days"]) == 1 else 1)
+    span = "week to" if days == 7 else f"{local:%A}" if days == 1 else f"{days} days to"
+    return f"{name}: {span} {local.day} {local:%B %Y}"
 
 
 def wikilink(path: Path, label: str) -> str:
@@ -705,6 +747,7 @@ def preview(until: str, days: int, names: str, group: str = "", save: bool = Fal
     if group and not podshows.known_group(group):
         raise LookupError(f"no group called {group}")
     made = podshows.group_settings(group) if group else {"name": "Selected", **podshows.SCHEDULE}
+    made = {**made, "span": days}
     end = at_time(made, datetime.strptime(until, "%Y-%m-%d")) if until else datetime.now(timezone.utc)
     registry, admin = podshows.load(), users.admin()[0]
     keys = [podshows.find(registry, name.strip()) for name in names.split(";") if name.strip()]
