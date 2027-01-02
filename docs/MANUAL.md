@@ -1,6 +1,6 @@
 # podcast-knowledge manual
 
-How to install, run and maintain podcast-knowledge. The [README](../README.md) gives an overview and an example.
+How to install, run and maintain podcast-knowledge. The [README](../README.md) gives an overview, the kinds of output and examples.
 
 **Three terms used below:**
 
@@ -359,7 +359,7 @@ A themes digest brings together the main arguments of recent episodes. You can r
 - **The text** — goes on from the box without repeating it: the reasoning, the cases, the objections, as bullets where several things stand side by side, with links to the episodes' notes.
 - **In plain English** — a box in another colour that explains the idea behind the theme, when the group has a knowledge folder (below).
 
-The episodes, with links, come last. The note has no `source_url`, so `Podcasts.base` does not list it as an episode.
+The episodes, with links, come last. The note has no `source_url`, which sets it apart from an episode's note.
 
 - **Groups** — every digest belongs to one group of shows, which has its own schedule, note and message. A show added to a digest without a group gets a group of its own, named after it.
 - **When** — the queue writes the digest on the group's `--days` from its `--time` (London time), before it starts the next episode. The default is Mondays at 07:00. A late digest is written as soon as possible. If the next one is already due, its episodes go into that one.
@@ -514,7 +514,7 @@ One installation can serve an admin, who owns the notes folder, the model server
 | `PODNOTE_DIGEST_MODEL` | optional | — | `hermes`: the main model set in Hermes writes the themes digest, and your text model takes over if that fails. Unset: your text model writes it |
 | `PODNOTE_OPEN_URL`, `PODNOTE_VAULT` | optional | — | the page that opens Obsidian, and your vault's name: both are needed for a link to the digest's note in the chat |
 | `PODNOTE_BRAVE_API_KEY` | optional | — | web search (Brave Search API) for claim evidence and the names of cited books |
-| `PODNOTE_NOTES_DIR` | optional | `Podcasts` | podcasts folder inside `PODNOTE_ROOT`: one folder per show, plus `Podcasts.base` and `Shows.md` |
+| `PODNOTE_NOTES_DIR` | optional | `Podcasts` | podcasts folder inside `PODNOTE_ROOT`: one folder per show, plus `Shows.md` |
 | `PODNOTE_KEEP_DAYS` | optional | `30` | days an episode's transcript and working files are kept after their last use |
 | `PODNOTE_SCRIPT_TAG` | optional | — | the tag your notes folder gives notes written by scripts (used on `Shows.md`) |
 | `PODNOTE_SOURCE_WAIT_HOURS` | optional | `12` | how long a copy from a lower-priority source waits for a higher-priority one |
@@ -1067,7 +1067,7 @@ tags: [science, history]                   # up to five subjects, only from the 
 ```
 
 - **About the episode:** `show`, `episode`, `hosts`, `guests`, `publisher`, `source_url`, `language` and `duration` (in seconds), and `apple_episode_id` or `youtube_video_id`. `published` is in UTC and given only when it differs from `created`.
-- **Any local folder** works; in an Obsidian vault the notes, the generated `Podcasts.base` (a table of every episode) and `Shows.md` open as they are.
+- **Any local folder** works; in an Obsidian vault the notes and `Shows.md` open as they are.
 
 **The check before every write** (a failing note is not written; the reasons go to `note-record.json`):
 

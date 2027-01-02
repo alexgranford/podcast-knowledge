@@ -252,6 +252,7 @@ def tidy_book(title: str, author: str) -> tuple[str, str]:
     main, colon, subtitle = title.partition(": ")
     if colon and main and re.search(r"[“”\"]|\bbest-?selling\b|\bbestseller\b|\bgripping\b", subtitle, re.I):
         title = main                                       # "…: A gripping memoir, a “taut thriller” (a reviewer)"
+    author = re.sub(r",(?:\s*,)+", ",", author)
     parts = [part.strip() for part in author.split(",")]
     if (len(parts) >= 4 and len(parts) % 2 == 0 and not re.search(r";|&|\band\b", author)
             and all(len(surname.split()) == 1 for surname in parts[0::2])):
@@ -291,6 +292,10 @@ def resolve_book(title: str, author: str, context: str, model) -> tuple[str, str
     heard = words(f"{title} {author} {context}")
     if not (words(found) & heard or words(by) & heard):
         return None                                       # an answer unrelated to what was heard
+    named = words(title) - {"book", "books", "biography", "autobiography", "memoir", "memoirs", "work", "works",
+                            "writing", "writings", "essay", "essays", "novel", "account"}
+    if words(title) and named <= words(by) and not words(found) & (named | words(context)):
+        return None                                       # only the writer was named: which of their books is a guess
     return found, by
 
 
@@ -320,7 +325,7 @@ def book_record(title: str, author: str) -> dict:
         return {}
     # Open Library often holds one book as several work records; the main one has the most editions
     full, doc = max(matching, key=lambda pair: pair[1].get("edition_count") or 0)
-    return {"title": full, "author": ", ".join(doc.get("author_name", [])[:2]),
+    return {"title": full, "author": ", ".join(name.strip(" ,") for name in doc.get("author_name", [])[:2]),
             "year": doc.get("first_publish_year"), "work": doc["key"], "edition": latest_english_edition(doc["key"])}
 
 

@@ -18,7 +18,8 @@ duration: 3440
 
 **The Rest Is Science** · 2026-09-27 · ⏱ 57 min · 🎧 [Apple Podcasts](https://podcasts.apple.com/us/podcast/id1853007888?i=1000791914284)
 
-> [!abstract] Summary
+> **Summary**
+>
 > **Participants:** **Hannah Fry** (host), **Michael Stevens** (host)
 >
 > Watching a fire provides soft fascination, a restorative form of effortless interest that replenishes cognitive resources without the exhaustion caused by directed attention.
@@ -92,22 +93,28 @@ duration: 3440
 - [Biophilia hypothesis](https://en.wikipedia.org/wiki/Biophilia_hypothesis) — mentioned by one host to explain the innate human connection to nature.
 
 ### Quotes
-> [!quote] Michael Stevens
+> Michael Stevens:
+>
 > "The hot products of of combustion will get superheated, and in that little dish, that little glass bowl you've put above the flame, you will get a bright white glob."
 
-> [!quote] Michael Stevens
+> Michael Stevens:
+>
 > "It's like a new idea you have."
 
-> [!quote] quoted by one host, reflecting Paul Klein's insight
+> quoted by one host, reflecting Paul Klein's insight:
+>
 > "want to sit around as a family and they want to be soft or hard fascinated They just want something to watch and watch is like they want to watch a fire they want to watch the TV set and"
 
-> [!quote] Michael Stevens quoting Alan Watts
+> Michael Stevens quoting Alan Watts:
+>
 > "Zen is just peeling potatoes"
 
-> [!quote] Michael Stevens quoting Alan Watts
+> Michael Stevens quoting Alan Watts:
+>
 > "It's not about like, oh, in everything I do, I contemplate the the the big things or God or the Godhead or no, it's like I just I'm just mowing the grass. That's where it happens."
 
-> [!info]- Verification log
+> **Verification log**
+>
 > - Terrence Toomey → Terrence Twomey (name)
 > - fire triangle → Fire triangle (idea)
 > - Planck's Law → Planck's law (idea)

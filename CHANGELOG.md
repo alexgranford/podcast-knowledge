@@ -2,6 +2,25 @@
 
 Each release, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [6.8.1] - 2027-01-02
+
+See what the skill writes before you install it. Digests made with a local model also come out cleaner.
+
+### Added
+
+- **Examples.** The [examples folder](examples/README.md) has eight notes and three digests on technology, insurance, politics, history and science.
+- **What you get.** The README explains each kind of output: episode notes, show digests, topic digests, messages and the list of shows. It links to an example of each part of a note.
+
+### Fixed
+
+- **Digests made with a local model** are cleaned of leftover layout such as "Box:" and HTML tags, and a section no longer repeats its summary when the model puts a label on the same line as the text. The title of a sample digest says what period it covers.
+- **Long digests on a Mac with 24 GB.** When the transcripts for one theme need more memory than the model server has, that theme is written from the notes. Before, the whole digest stopped.
+- **Digest headings** more often name who makes a claim when it is an opinion, a forecast or a criticism. Before, a heading could state it as fact.
+- **Shows with no recorded hosts.** A note no longer lists "Not known" as the host.
+- **References.** Working labels such as "[idea]" and "[quote]" no longer appear in the lists. When an episode names a writer but no book, the note no longer picks one of their books at random. Lists of authors no longer have a double comma.
+- **Manual.** It no longer mentions `Podcasts.base`, a file that the skill does not create.
+- **Model server errors.** When the server reports a failure inside a normal answer, the message now says what it reported.
+
 ## [6.8.0] - 2027-01-01
 
 Use podcast-knowledge with more agents and more model servers. Existing oMLX settings still work.
@@ -235,7 +254,9 @@ Fixes from an independent review of 6.5.0. No new settings. On upgrade, delete `
 
 YouTube as a second source, every episode in its own language, several people on one installation, and crash-safe bookkeeping.
 
-[Unreleased]: https://github.com/alexgranford/podcast-knowledge/compare/v6.5.0...HEAD
+[Unreleased]: https://github.com/alexgranford/podcast-knowledge/compare/v6.8.1...HEAD
+[6.8.1]: https://github.com/alexgranford/podcast-knowledge/compare/v6.8.0...v6.8.1
+[6.8.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.7.2...v6.8.0
 [6.5.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.4.0...v6.5.0
 [6.4.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.3.0...v6.4.0
 [6.3.0]: https://github.com/alexgranford/podcast-knowledge/compare/v6.2.0...v6.3.0

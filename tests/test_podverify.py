@@ -537,6 +537,13 @@ class BookResolverTests(unittest.TestCase):
                                                      self.Answer({"title": "Puppy Grooming", "author": "Pet Shop"})))
         with mock.patch.object(podverify, "book_search", lambda q, limit=5: []):
             self.assertIsNone(podverify.resolve_book("Anything", "Someone", "", self.Answer({})))
+        hits = ["Rope and Canvas — https://books.example/r", "Lanterns of the Strait — https://books.example/l"]
+        with mock.patch.object(podverify, "book_search", lambda q, limit=5: hits):       # a writer's name is no title
+            said = "on why the strait was lit"
+            for heard in ("Edmund Hale", "Edmund Hale's book", "Hale's work"):
+                self.assertIsNone(podverify.resolve_book(heard, "", said, self.Answer({"title": "Rope and Canvas", "author": "Edmund Hale"})), heard)
+            self.assertEqual(("Lanterns of the Strait", "Edmund Hale"), podverify.resolve_book(
+                "Edmund Hale", "", said, self.Answer({"title": "Lanterns of the Strait", "author": "Edmund Hale"})))
         searched = []
         with mock.patch.object(podverify, "book_search", lambda q, limit=5: searched.append(q) or []):
             podverify.resolve_book("The Hollow Lantern", "Jamie Fenwick", "", self.Answer({}))
@@ -554,6 +561,7 @@ class TidyBookTests(unittest.TestCase):
         self.assertEqual(("The Lighthouse Keepers", "Edmund Rhys Hale, Clara Benton"),        # ISBN gone; two authors turned round
                          podverify.tidy_book("The Lighthouse Keepers: 9781234567897", "Hale, Edmund Rhys, Benton, Clara"))
         self.assertEqual(("Good Omens", "Terry Pratchett, Neil Gaiman"), podverify.tidy_book("Good Omens", "Terry Pratchett, Neil Gaiman"))
+        self.assertEqual("Ann Lee, Ben Hale, Cara Moss", podverify.tidy_book("Tides", "Ann Lee, Ben Hale,, Cara Moss")[1])
         # shop listings: no edition, no blurb for a subtitle; a real subtitle stays
         self.assertEqual("Lighthouse Engineering", podverify.tidy_book("Lighthouse Engineering, 3rd Edition", "Clara Benton")[0])
         self.assertEqual("The Tide Atlas", podverify.tidy_book("The Tide Atlas (Second edition)", "Clara Benton")[0])
